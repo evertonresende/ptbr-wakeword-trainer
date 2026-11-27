@@ -192,11 +192,11 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
     - one line `disparos iguais: sim` or `disparos iguais: não`.
     The trigger comparison is a pure function.
 - **Acceptance:**
-  - [ ] A test with a tiny synthetic `stream_test.npz` checks that the wav is written at 16 kHz, has at most 3 min, and contains ≥ 5 positive and ≥ 5 hard-negative spans with their margins.
-  - [ ] A test of the trigger comparison on plain numpy arrays: equal series → `sim`, a trigger missing on one side → `não`.
-  - [ ] `export_tflite.py` still imports without tensorflow, tflite or ai-edge-litert. The imports stay inside the functions.
-  - [ ] The T03 stub test sees `export_tflite.py sample` called after `eval` and before `ALLDONE`.
-  - [ ] `.venv/bin/python -m pytest -q` is green.
+  - [x] A test with a tiny synthetic `stream_test.npz` checks that the wav is written at 16 kHz, has at most 3 min, and contains ≥ 5 positive and ≥ 5 hard-negative spans with their margins.
+  - [x] A test of the trigger comparison on plain numpy arrays: equal series → `sim`, a trigger missing on one side → `não`.
+  - [x] `export_tflite.py` still imports without tensorflow, tflite or ai-edge-litert. The imports stay inside the functions.
+  - [x] The T03 stub test sees `export_tflite.py sample` called after `eval` and before `ALLDONE`.
+  - [x] `.venv/bin/python -m pytest -q` is green.
 - **Test command:** `.venv/bin/python -m pytest -q tests/test_export.py tests/test_run_all.py`
 - **Gate:** none
 - **Depends on:** T04
