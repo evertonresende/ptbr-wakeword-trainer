@@ -54,6 +54,23 @@ def montar(base):
     escrever(os.path.join(base, "bin", "git"), GIT_STUB)
 
 
+def montar_nvidia_smi(base, saida, codigo):
+    escrever(
+        os.path.join(base, "bin", "nvidia-smi"),
+        "#!/usr/bin/env bash\necho \"%s\"\nexit %d\n" % (saida, codigo),
+    )
+
+
+def montar_artefatos(base):
+    # Os arquivos pequenos que o save() e o du devem enxergar. Só o nome importa aqui.
+    for d in ("data", "out", "models"):
+        os.makedirs(os.path.join(base, d))
+    for nome in ("report.json", "val_pick.json", "head.pt", "myword.onnx", "check.wav"):
+        escrever(os.path.join(base, "out", nome), "x")
+    for nome in ("melspectrogram.onnx", "embedding_model.onnx"):
+        escrever(os.path.join(base, "models", nome), "x")
+
+
 def rodar(base, small=False, fail=None, save=None):
     env = dict(os.environ)
     env["PATH"] = os.path.join(base, "bin") + os.pathsep + env["PATH"]
@@ -155,10 +172,33 @@ def test_run_info_tem_commit_avx_e_gpu(tmp_path):
     assert "gpu: none" in texto
 
 
+def test_gpu_none_quando_nvidia_smi_falha(tmp_path):
+    base = str(tmp_path)
+    montar(base)
+    # Imita o runtime sem driver: o binário existe, falha e escreve o erro em stdout.
+    montar_nvidia_smi(base, "NVIDIA-SMI has failed", 9)
+    r = rodar(base)
+    assert r.returncode == 0, r.stderr
+    texto = run_info(base)
+    assert "gpu: none" in texto
+    assert "NVIDIA-SMI" not in texto
+
+
+def test_gpu_nome_quando_nvidia_smi_responde(tmp_path):
+    base = str(tmp_path)
+    montar(base)
+    montar_nvidia_smi(base, "Tesla T4", 0)
+    r = rodar(base)
+    assert r.returncode == 0, r.stderr
+    assert "gpu: Tesla T4" in run_info(base)
+
+
 def test_run_info_sem_caminho_absoluto_nem_hostname(tmp_path):
     base = str(tmp_path)
     montar(base)
-    rodar(base)
+    montar_artefatos(base)
+    r = rodar(base)
+    assert r.returncode == 0, r.stderr
     texto = run_info(base)
     assert "/home/" not in texto
     assert "/Users/" not in texto
@@ -168,28 +208,37 @@ def test_run_info_sem_caminho_absoluto_nem_hostname(tmp_path):
     host = socket.gethostname()
     if host:
         assert host not in texto
+    # O du só pode ter anexado caminhos relativos.
+    caminhos = {linha.split()[-1] for linha in texto.splitlines() if linha.strip()}
+    assert {"data", "models", "out"} <= caminhos
 
 
 def test_ww_save_copia_apos_sucesso(tmp_path):
-    base = str(tmp_path / "run")
-    destino = str(tmp_path / "save")
+    base = os.path.join(str(tmp_path), "run")
+    destino = os.path.join(str(tmp_path), "save")
     montar(base)
+    montar_artefatos(base)
     r = rodar(base, save=destino)
     assert r.returncode == 0, r.stderr
     nomes = set(os.listdir(destino))
     assert {"stage.txt", "run_info.txt", "setup.log", "data.log", "eval.log"} <= nomes
+    assert {"report.json", "val_pick.json", "head.pt", "myword.onnx", "check.wav"} <= nomes
+    assert {"melspectrogram.onnx", "embedding_model.onnx"} <= nomes
     with open(os.path.join(destino, "stage.txt"), encoding="utf-8") as f:
         assert f.read().rstrip().endswith("ALLDONE")
 
 
 def test_ww_save_copia_apos_falha(tmp_path):
-    base = str(tmp_path / "run")
-    destino = str(tmp_path / "save")
+    base = os.path.join(str(tmp_path), "run")
+    destino = os.path.join(str(tmp_path), "save")
     montar(base)
+    montar_artefatos(base)
     r = rodar(base, fail="ww.py train", save=destino)
     assert r.returncode != 0
     nomes = set(os.listdir(destino))
     assert {"stage.txt", "run_info.txt", "setup.log", "train.log"} <= nomes
+    assert {"report.json", "head.pt", "myword.onnx", "check.wav"} <= nomes
+    assert {"melspectrogram.onnx", "embedding_model.onnx"} <= nomes
     with open(os.path.join(destino, "stage.txt"), encoding="utf-8") as f:
         assert "FAILED" in f.read()
 

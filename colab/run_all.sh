@@ -38,7 +38,11 @@ info "date_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 info "commit: $(git rev-parse HEAD 2>/dev/null || echo none)"
 info "command: bash colab/run_all.sh"
 info "WW_SMALL: ${WW_SMALL:-}"
-gpu=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1 || true)
+if gpu_out=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null); then
+  gpu=$(printf '%s\n' "$gpu_out" | head -1)
+else
+  gpu=
+fi
 info "gpu: ${gpu:-none}"
 cpu=$(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2- | sed 's/^[[:space:]]*//' || true)
 info "cpu: ${cpu:-unknown}"
