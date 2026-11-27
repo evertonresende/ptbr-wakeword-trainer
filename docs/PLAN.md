@@ -93,11 +93,11 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
   - `requirements-dev.txt` (new);
   - `.github/workflows/tests.yml` (new).
 - **Acceptance:**
-  - [ ] `requirements-dev.txt` has only `numpy`, `scipy`, `soundfile` and `pytest`. No torch, onnx or tensorflow.
-  - [ ] The workflow runs `python -m pytest -q` on Python 3.11 and 3.13, on `push` to `main` and on `pull_request`.
-  - [ ] The workflow uses no secret, and no step downloads models or datasets.
-  - [ ] `.venv/bin/python -m pytest -q` is green locally.
-  - [ ] After the orchestrator's push, `gh run list --workflow tests.yml --branch main -L 1 --json headSha,conclusion` shows `success`, and `headSha` equals `git rev-parse origin/main`.
+  - [x] `requirements-dev.txt` has only `numpy`, `scipy`, `soundfile` and `pytest`. No torch, onnx or tensorflow.
+  - [x] The workflow runs `python -m pytest -q` on Python 3.11 and 3.13, on `push` to `main` and on `pull_request`.
+  - [x] The workflow uses no secret, and no step downloads models or datasets.
+  - [x] `.venv/bin/python -m pytest -q` is green locally.
+  - [x] After the orchestrator's push, `gh run list --workflow tests.yml --branch main -L 1 --json headSha,conclusion` shows `success`, and `headSha` equals `git rev-parse origin/main`.
 - **Test command:** `.venv/bin/python -m pytest -q`, then the `gh run list` above.
 - **Gate:** none. The local token can already push workflow files (checked when this plan was written).
 - **Depends on:** —
