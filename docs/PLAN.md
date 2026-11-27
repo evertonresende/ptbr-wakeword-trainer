@@ -110,10 +110,10 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
   - `ww.py` (the stamp logic moves into one small function);
   - `tests/test_stamp.py` (new).
 - **Acceptance:**
-  - [ ] Missing stamp: it is written in one step (temp file + `os.replace`).
-  - [ ] Same word and same `--small`: the file is not written again. The test sets an old mtime with `os.utime` and checks that it did not change.
-  - [ ] Other word or other `--small`: the call exits with the current message, and the file does not change.
-  - [ ] `.venv/bin/python -m pytest -q` is green.
+  - [x] Missing stamp: it is written in one step (temp file + `os.replace`).
+  - [x] Same word and same `--small`: the file is not written again. The test sets an old mtime with `os.utime` and checks that it did not change.
+  - [x] Other word or other `--small`: the call exits with the current message, and the file does not change.
+  - [x] `.venv/bin/python -m pytest -q` is green.
 - **Test command:** `.venv/bin/python -m pytest -q tests/test_stamp.py`
 - **Gate:** none
 - **Depends on:** —
