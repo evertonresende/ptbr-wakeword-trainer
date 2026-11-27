@@ -1,0 +1,370 @@
+# Plan: ready to publish
+
+Rules for every task: [AGENTS.md](../AGENTS.md). This plan was written on 2026-11-27 from the code at commit `89a97c0`.
+
+## Definition of done
+
+- **A1.** `.venv/bin/python -m pytest` is green, and the GitHub Actions test workflow is green on the last commit.
+- **A2.** `colab/run_all.sh` ran from start to end on Colab with `words/jabuti.json` (`stage.txt` ends in `ALLDONE`). `RESULTS.md` has a "jabuti" section with the official result (recall, FA/h, hard negatives), whatever it is.
+- **A3.** `export_tflite.py mel`, `head` and `check` ran on the jabuti model (Colab, CPU with AVX). The README gives the maximum difference measured and says whether the triggers match.
+- **A4.** README and RESULTS claim nothing that did not run. The "not run" notes are up to date.
+- **A5.** The leak sweep is clean.
+
+## Gates
+
+| Gate | Meaning |
+|---|---|
+| none | Runs on the local machine or in CI: code, tests, docs, small scripts. |
+| GPU | Needs a Colab runtime (GPU, or a CPU with AVX for TFLite). Never on the local machine. |
+| DONO | Only the repo owner can do or decide it (history rewrite, private term list, missing facts). |
+
+## Principles
+
+1. Everything that will run on Colab is tested first, locally and in CI, with stubs or tiny synthetic data. A Colab run is expensive; a local test is cheap.
+2. The Colab run uses a commit that already has green CI. Its SHA, date and machine are recorded by the run itself.
+3. Code first, then GPU runs, then docs, then the leak sweep, then the final CI check.
+4. The result is reported as it comes out. No re-tuning after seeing test numbers.
+5. A failure on Colab becomes a fix task `F-xx`: a local test that reproduces it (red), the fix (green), then the GPU step runs again.
+
+## Order and dependencies
+
+```
+D1 (DONO) ─────────────────────────────────────┐
+T01 CI ────────────────────────────────────────┤
+T02 stamp ─────────────────────────────────────┤
+T03 run_all tested ─> T04 run record ─> T05 check audio + triggers ─┤
+                                                                    v
+                    T06 smoke (GPU) ─> T07 full run (GPU) ─┬─> T08 export (GPU) ─> T10 README export
+                                                           └─> T09 RESULTS jabuti
+                    T09 + T10 ─> T11 claims audit ─> T12 leak sweep (DONO) ─> T13 final check
+```
+
+| Step | Tasks | Can run in parallel |
+|---|---|---|
+| 1 | D1, T01, T02, T03 | yes (different files) |
+| 2 | T04, then T05 | no (both edit `colab/run_all.sh`) |
+| 3 | T06, then T07, then T08 | no (same runtime) |
+| 4 | T09, T10 | yes (RESULTS.md vs README.md) |
+| 5 | T11, T12, T13 | no |
+
+| Id | Title | Gate | Depends on | Effort |
+|---|---|---|---|---|
+| D1 | Decide on the name footer in the history | DONO | — | owner decision |
+| T01 | Light test workflow in CI | none | — | 1 h |
+| T02 | Stamp check without a race | none | — | 1 h |
+| T03 | `run_all.sh` under test, with a small mode | none | — | 2 h |
+| T04 | Run record and saving outside the runtime | none | T03 | 2 h |
+| T05 | Check audio, and `check` compares triggers | none | T04 | 2–3 h |
+| T06 | Smoke run on Colab (`WW_SMALL=1`) + export | GPU | D1, T01–T05 | 1 h of work; wall-clock not measured |
+| T07 | Full jabuti run on Colab | GPU | T06 | 1 h of work; wall-clock not measured |
+| T08 | TFLite export and check on the jabuti model | GPU | T05, T07 | 1 h |
+| T09 | "jabuti" section in RESULTS.md | none | T07 | 1 h |
+| T10 | Export numbers in the README | none | T08 | 1 h |
+| T11 | Claims audit of README, RESULTS, THIRD_PARTY | none | T09, T10 | 2 h |
+| T12 | Leak sweep | DONO | D1, T11 | 1 h |
+| T13 | Final check of A1–A5 | none | all | 0.5 h |
+
+Effort is implementation time. For GPU tasks it is the runner's work; the wall-clock time of `run_all.sh` was never measured (it never ran from start to end).
+
+---
+
+## D1. Decide on the name footer in the history
+
+- **Goal:** the owner decides if the history must change before anything is measured on top of it.
+- **Facts:**
+  - The message of the first commit (`89a97c0`) ends with a footer that has a person's name, a profile link and a tool name. AGENTS.md now forbids that.
+  - The author name of every commit is the configured git identity. Agents must not touch `git config`.
+- **Options:**
+  1. Keep the history as it is.
+  2. Reword the message and force-push `main`. This changes every SHA after it.
+- **Why now:** a rewrite after T07 would break the SHA recorded in the jabuti results. So D1 comes before T06.
+- **Files:** none, or the history if option 2 is chosen.
+- **Acceptance:**
+  - [ ] The owner chose option 1 or 2, and the choice is written in the task report.
+  - [ ] If option 2: `git log origin/main --format=%B | grep -ci "committed by"` prints `0`, and every agent re-synced before pushing again.
+- **Test command:** `git log origin/main --format=%B`
+- **Gate:** DONO. A force-push is the owner's call, never an agent's.
+- **Depends on:** —
+
+## T01. Light test workflow in CI
+
+- **Goal:** the tests run on every push to `main` and on every pull request (A1).
+- **Files:**
+  - `requirements-dev.txt` (new);
+  - `.github/workflows/tests.yml` (new).
+- **Acceptance:**
+  - [ ] `requirements-dev.txt` has only `numpy`, `scipy`, `soundfile` and `pytest`. No torch, onnx or tensorflow.
+  - [ ] The workflow runs `python -m pytest -q` on Python 3.11 and 3.13, on `push` to `main` and on `pull_request`.
+  - [ ] The workflow uses no secret, and no step downloads models or datasets.
+  - [ ] `.venv/bin/python -m pytest -q` is green locally.
+  - [ ] After the orchestrator's push, `gh run list --workflow tests.yml --branch main -L 1 --json headSha,conclusion` shows `success`, and `headSha` equals `git rev-parse origin/main`.
+- **Test command:** `.venv/bin/python -m pytest -q`, then the `gh run list` above.
+- **Gate:** none. The local token can already push workflow files (checked when this plan was written).
+- **Depends on:** —
+
+## T02. Stamp check without a race
+
+- **Goal:** the 3 `gen --part` processes that `run_all.sh` starts at the same time never read a half-written `work/stamp.json`.
+- **Why:** the `__main__` block of `ww.py` reads the stamp and then rewrites it on every call. `open(stamp, "w")` empties the file first. A process that reads it at that moment fails with a JSON error, and the run stops with `FAILED`.
+- **Files:**
+  - `ww.py` (the stamp logic moves into one small function);
+  - `tests/test_stamp.py` (new).
+- **Acceptance:**
+  - [ ] Missing stamp: it is written in one step (temp file + `os.replace`).
+  - [ ] Same word and same `--small`: the file is not written again. The test sets an old mtime with `os.utime` and checks that it did not change.
+  - [ ] Other word or other `--small`: the call exits with the current message, and the file does not change.
+  - [ ] `.venv/bin/python -m pytest -q` is green.
+- **Test command:** `.venv/bin/python -m pytest -q tests/test_stamp.py`
+- **Gate:** none
+- **Depends on:** —
+
+## T03. `run_all.sh` under test, with a small mode
+
+- **Goal:** the chain's control flow is proven locally before any Colab run. A cheap smoke run can use the exact same script.
+- **Files:**
+  - `colab/run_all.sh`;
+  - `tests/test_run_all.py` (new);
+  - `README.md` (Quick start: `WW_SMALL`).
+- **Behavior to add:** `WW_SMALL=1` adds `--small` to every `ww.py` call.
+- **How to test:** copy `run_all.sh` into a temp folder, with a stub `colab/setup.sh` and a stub `python` first on `PATH`. The stub records its arguments and fails on demand. No timing in the asserts.
+- **Acceptance:**
+  - [ ] All stubs succeed: the last line of `stage.txt` ends with `ALLDONE`, and the exit code is 0.
+  - [ ] One `gen --part` stub fails: `stage.txt` has `FAILED`, the exit code is not 0, and `feats` is never called.
+  - [ ] A later step (for example `train`) fails: `FAILED`, exit code not 0, and `eval` is never called.
+  - [ ] With `WW_SMALL=1`, every recorded `ww.py` call has `--small`. Without it, none has.
+  - [ ] `bash -n colab/run_all.sh` passes, and `.venv/bin/python -m pytest -q` is green.
+- **Test command:** `.venv/bin/python -m pytest -q tests/test_run_all.py`
+- **Gate:** none
+- **Depends on:** —
+
+## T04. Run record and saving outside the runtime
+
+- **Goal:**
+  - every Colab run writes its own command, date and machine (rule: a number only goes with the run that made it);
+  - logs and results survive when the runtime dies.
+- **Files:**
+  - `colab/run_all.sh`;
+  - `tests/test_run_all.py`;
+  - `README.md` (Quick start: `WW_SAVE`).
+- **Behavior to add:**
+  - After `setup`, write `run_info.txt` with:
+    - UTC date and commit SHA (`git rev-parse HEAD`);
+    - the command and `WW_SMALL`;
+    - the GPU name (`nvidia-smi --query-gpu=name --format=csv,noheader`, or `none`);
+    - the CPU model, `avx: yes|no` (from `/proc/cpuinfo`) and the RAM;
+    - the Python version and the versions of torch, onnxruntime, openwakeword, kokoro and piper-tts.
+  - At the end, append the disk use of `data voices models work out` (`du -sh`, relative paths).
+  - `WW_SAVE=<folder>`: on `ALLDONE` and also on `FAILED`, copy into it:
+    - `stage.txt`, `run_info.txt` and `*.log`;
+    - the small files of `out/` (`report.json`, `val_pick.json`, `head.pt`, `<name>.onnx`, `check.wav` when present).
+- **Acceptance:**
+  - [ ] With the stubs from T03: `run_info.txt` exists and has the SHA line, `avx:` and the GPU line (`none` in CI).
+  - [ ] `run_info.txt` has no absolute path, no host name and no environment dump. The test greps for `$HOME`, `/home/`, `/Users/` and the output of `hostname`.
+  - [ ] With `WW_SAVE` set, the folder has `stage.txt`, `run_info.txt` and the logs, after success and after failure.
+  - [ ] `.venv/bin/python -m pytest -q` is green.
+- **Test command:** `.venv/bin/python -m pytest -q tests/test_run_all.py`
+- **Gate:** none
+- **Depends on:** T03
+
+## T05. Check audio, and `check` compares triggers
+
+- **Goal:** A3 can say "the triggers match" honestly.
+- **Why:**
+  - Today `check` prints the blocks with score ≥ 0.95, not the triggers at the threshold and patience chosen on validation. If the model never reaches 0.95, both lists are empty and "they match" proves nothing.
+  - `check` also needs a wav where the word is said, and the repo does not define one.
+- **Files:**
+  - `export_tflite.py`;
+  - `colab/run_all.sh` (one step after `eval`);
+  - `tests/test_export.py` (new);
+  - `README.md` ("Checking your port" commands).
+- **Behavior to add:**
+  - `python export_tflite.py sample out/check.wav`: builds a 16 kHz int16 wav from `work/stream_test.npz` (test voices only, never trained on). It has:
+    - ≥ 30 s of real speech without inserted events;
+    - ≥ 5 positives and ≥ 5 hard negatives, each with ≥ 1 s before and ≥ 1.5 s after;
+    - at most 3 min in total.
+    It prints which events it used and their times. The wav stays in `out/` and is never committed.
+  - `run_all.sh` runs `sample` after `eval` (stage `sample`), so the wav exists before the runtime can die, and `WW_SAVE` copies it.
+  - `check` reads `threshold_from_val` and `patience_from_val` from `out/report.json` and runs `ww.triggers` on both score series. It prints:
+    - the maximum difference after warm-up;
+    - the trigger times of each side;
+    - one line `disparos iguais: sim` or `disparos iguais: não`.
+    The trigger comparison is a pure function.
+- **Acceptance:**
+  - [ ] A test with a tiny synthetic `stream_test.npz` checks that the wav is written at 16 kHz, has at most 3 min, and contains ≥ 5 positive and ≥ 5 hard-negative spans with their margins.
+  - [ ] A test of the trigger comparison on plain numpy arrays: equal series → `sim`, a trigger missing on one side → `não`.
+  - [ ] `export_tflite.py` still imports without tensorflow, tflite or ai-edge-litert. The imports stay inside the functions.
+  - [ ] The T03 stub test sees `export_tflite.py sample` called after `eval` and before `ALLDONE`.
+  - [ ] `.venv/bin/python -m pytest -q` is green.
+- **Test command:** `.venv/bin/python -m pytest -q tests/test_export.py tests/test_run_all.py`
+- **Gate:** none
+- **Depends on:** T04
+
+## T06. Smoke run on Colab (`WW_SMALL=1`) + export
+
+- **Goal:** find what breaks on a cheap run before the long one, including the TFLite packages.
+- **Steps for the runner:**
+  1. Locally, on a `main` with green CI: `git bundle create ww.bundle main` and write down `git rev-parse main`. A bundle needs no token. If code reaches Colab another way, no token may end up in a log, a cell output or `.git/config`.
+  2. Start a Colab GPU runtime and upload `ww.bundle`. Then `git clone ww.bundle ww && cd ww && git rev-parse HEAD` must print the SHA from step 1.
+  3. Mount a folder that survives the runtime, and run `export WW_SAVE=<that folder>/smoke-<UTC date>`.
+  4. Run `WW_SMALL=1 nohup bash colab/run_all.sh > run.log 2>&1 &`, then watch it with `tail -F stage.txt`.
+  5. Run `pip install tflite ai-edge-litert tensorflow` and save the versions with `pip show tflite ai-edge-litert tensorflow > "$WW_SAVE/export_versions.txt"`.
+  6. Run `python export_tflite.py mel`, then `head`, then `check out/check.wav --reference out/reference.json`, all into `export.log`, and copy `export.log` to `$WW_SAVE`.
+- **Acceptance:**
+  - [ ] `tail -1 stage.txt` ends with `ALLDONE`.
+  - [ ] `$WW_SAVE` has `stage.txt`, `run_info.txt`, the logs, `report.json` and `check.wav`.
+  - [ ] In `run_info.txt`, the SHA equals the one from step 1, the GPU line is not `none`, and `avx: yes`.
+  - [ ] The three export commands exit 0, and `export.log` has the `disparos iguais:` line.
+  - [ ] If the TFLite packages do not install on the runtime's Python: BLOQUEIO to the orchestrator. Do not change the Python version silently.
+  - [ ] Every failure got an `F-xx` task (local test first), and the smoke ran again after the fix.
+- **Test command:** `tail -1 stage.txt`, `ls "$WW_SAVE"`, `grep -E "^(commit|avx)" run_info.txt`
+- **Gate:** GPU
+- **Depends on:** D1, T01, T02, T03, T04, T05
+
+## T07. Full jabuti run on Colab
+
+- **Goal:** the official jabuti result (A2).
+- **Steps for the runner:**
+  1. Use the same runtime as T06, or a new one with the same bundle.
+  2. Run `rm -rf work out stage.txt *.log run_info.txt`. Keep `data/`, `voices/` and `models/`. The smoke stamp (`--small`) would stop the run anyway.
+  3. Run `export WW_SAVE=<folder>/full-<UTC date>`.
+  4. Run `nohup bash colab/run_all.sh > run.log 2>&1 &`, without `WW_SMALL`, with `WW_WORD` unset or `words/jabuti.json`.
+  5. If the runtime dies, the disk is gone. Start again. `$WW_SAVE` shows where it stopped.
+- **Acceptance:**
+  - [ ] `tail -1 stage.txt` ends with `ALLDONE`.
+  - [ ] `$WW_SAVE` has:
+    - `report.json` with `test_streaming_official`;
+    - `run_info.txt`, `stage.txt` and the logs;
+    - `check.wav`, `head.pt` and `jabuti.onnx`.
+  - [ ] The SHA in `run_info.txt` is on `origin/main`, with green CI.
+  - [ ] `run_info.txt` shows `WW_SMALL` empty.
+  - [ ] Nothing was changed after seeing the test numbers.
+- **Test command:** `tail -1 stage.txt`, `python -c "import json; print(json.load(open('out/report.json'))['test_streaming_official'])"`
+- **Gate:** GPU
+- **Depends on:** T06
+
+## T08. TFLite export and check on the jabuti model
+
+- **Goal:** A3 on the real model.
+- **Steps for the runner:**
+  1. Use the same runtime as T07, or a new CPU runtime with AVX, with `out/` restored from `$WW_SAVE`. The base models download again with `export_tflite.py mel`.
+  2. Install the packages with the versions recorded in T06.
+  3. Run `mel`, `head`, and `check out/check.wav --reference out/reference.json` into `export.log`. Copy `export.log` and `export_versions.txt` to `$WW_SAVE`.
+- **Acceptance:**
+  - [ ] The three commands exit 0.
+  - [ ] `out/jabuti_head.tflite` exists.
+  - [ ] `export.log` has the maximum difference lines (mel, embedding, head, streaming after warm-up) and the `disparos iguais:` line.
+  - [ ] The CPU has AVX: `grep -c avx /proc/cpuinfo` is > 0, and the output is saved next to `export.log`.
+  - [ ] The result is recorded as it is, even if the triggers differ. In that case, add an `F-xx` task and rerun only T08.
+- **Test command:** `grep -E "dif máx|disparos iguais" export.log`
+- **Gate:** GPU
+- **Depends on:** T05, T07
+
+## T09. "jabuti" section in RESULTS.md
+
+- **Goal:** the official jabuti result, with its run (A2).
+- **Files:**
+  - `RESULTS.md`;
+  - `results/jabuti/report.json`, `results/jabuti/run_info.txt` and `results/jabuti/stage.txt` (small text files, copied from T07's `$WW_SAVE`). No model, audio or log goes into git.
+- **Acceptance:**
+  - [ ] `RESULTS.md` has a `## jabuti` section with:
+    - recall (with the number of positives);
+    - FA/h (with the counts in real speech and in TTS sentences, and the listening hours);
+    - hard negatives that fire (%);
+    - threshold and patience, and whether they came from validation or from the default.
+  - [ ] The section gives the command, the UTC date, the machine (GPU, CPU, RAM) and the commit SHA, all taken from `run_info.txt`.
+  - [ ] Every number equals `results/jabuti/report.json`. Check with `python -c "import json; r=json.load(open('results/jabuti/report.json'))['test_streaming_official']; print(r['recall'], r['fa_per_h'], r['hard_neg_fired'], r['n_pos'], r['listen_h'])"`.
+  - [ ] The section has a verdict line against the target (≥ 80% at ≤ 1 FA/h). The result is shown as it is.
+  - [ ] The first-word sections stay separate, and are labelled as the first word.
+  - [ ] The three committed files have no absolute path, host name or e-mail: `grep -nE "/home/|/Users/|@" results/jabuti/*` prints nothing.
+  - [ ] `.venv/bin/python -m pytest -q` is green.
+- **Test command:** the `python -c` and `grep` lines above.
+- **Gate:** none
+- **Depends on:** T07
+
+## T10. Export numbers in the README
+
+- **Goal:** A3 in the docs.
+- **Files:** `README.md` ("Running on a phone" and "Checking your port").
+- **Acceptance:**
+  - [ ] The README gives the maximum differences measured on jabuti (mel, embedding, head, streaming after warm-up) and says if the triggers match at the validation point.
+  - [ ] It also gives the command, the date, the machine (CPU with AVX) and the TFLite package versions.
+  - [ ] The sentence about "an earlier version of this check measured 4e-6" is removed, or clearly labelled as the first word's earlier check.
+  - [ ] `export_tflite.py head` and `check` are no longer in the "not run yet" list.
+  - [ ] The numbers equal the lines in T08's `export.log`. The log itself is not committed (it prints absolute paths).
+- **Test command:** `grep -n "4e-6\|not run" README.md`
+- **Gate:** none
+- **Depends on:** T08
+
+## T11. Claims audit of README, RESULTS, THIRD_PARTY
+
+- **Goal:** the docs claim nothing that did not run (A4).
+- **Files:** `README.md`, `RESULTS.md`, `THIRD_PARTY.md`.
+- **Acceptance:**
+  - [ ] The "not run yet" list matches reality:
+    - removed, because they ran in T07 and T08: the word JSON loader in a full training, the `jabuti` example, `colab/run_all.sh` end to end, `export_tflite.py head` and `check`;
+    - kept as "not run": everything that still did not run (for example real people with `ww.py real`, the leave-one-voice-out script, `diag.py` on jabuti if it did not run).
+  - [ ] Every disk, speed and memory number in the README has a source. It comes from the jabuti run (`du` in `run_info.txt`, step times in `stage.txt`) with date and machine, or it is labelled as the first word's, or it is removed.
+  - [ ] The "Honest status" box agrees with RESULTS.md and mentions or links the jabuti result.
+  - [ ] The first-word numbers in RESULTS.md give a command, date and machine if the owner provided them. If not, the text says "machine not recorded". Nothing is guessed.
+  - [ ] THIRD_PARTY.md covers every URL that `ww.py` (`URLS`) and `export_tflite.py` download, and nothing new without a licence.
+  - [ ] The task report lists every number in README.md and RESULTS.md with its source.
+- **Test command:** `grep -nE "[0-9]" README.md RESULTS.md` (go through each hit), `grep -n "not run" README.md`
+- **Gate:** none
+- **Depends on:** T09, T10
+
+## T12. Leak sweep
+
+- **Goal:** nothing private in what would be published (A5).
+- **Scope:**
+  - the tracked files of the last commit;
+  - every commit message and patch reachable from `origin/main` (and from any other ref in `git ls-remote origin`).
+  - Local-only refs are out of scope.
+- **Checks:**
+  1. E-mail addresses: `[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`.
+  2. Machine paths: `/home/`, `/Users/`, `C:\\Users`, `/root/`.
+  3. Tokens and keys:
+     - `gh[pousr]_[A-Za-z0-9]{20,}` and `github_pat_`;
+     - `hf_[A-Za-z0-9]{30,}` (the Kokoro voice names such as `hf_alpha` are fine);
+     - `AKIA[0-9A-Z]{16}`, `sk-[A-Za-z0-9]{20,}` and `-----BEGIN`.
+  4. Links to a person's or an organization's profile. Only third-party source links (THIRD_PARTY.md, `ww.py` URLs) are allowed.
+  5. Private terms: names of the owner, companies, products and clients, and the first word. The list comes from the owner in a file outside git. Use it with `grep -f`. Never commit the list or copy it into a message.
+- **Commands:**
+  - files: `git grep -nIE '<pattern>' HEAD`;
+  - history: `git log origin/main -p --format='%H%n%B' | grep -nE '<pattern>'`.
+- **Allowed:**
+  - the noreply author e-mail in commit metadata (configured identity, not touched by agents);
+  - the search patterns themselves, where this plan and the tests define them (T04, T09, T12).
+- **Acceptance:**
+  - [ ] Checks 1–5 give 0 hits in the files, outside the allowed cases.
+  - [ ] Checks 1–5 give 0 hits in the history, outside the allowed cases and outside what D1 decided to keep.
+  - [ ] The task report has each command with its hit count. The hits themselves are not committed.
+- **Test command:** the commands above.
+- **Gate:** DONO (the private term list).
+- **Depends on:** D1, T11
+
+## T13. Final check of A1–A5
+
+- **Goal:** one report with evidence for each item of the definition of done, on the last commit.
+- **Acceptance:**
+  - [ ] A1: `.venv/bin/python -m pytest -q` is green, and `gh run list --workflow tests.yml --branch main -L 1 --json headSha,conclusion` shows `success` for `git rev-parse origin/main`.
+  - [ ] A2: `tail -1 results/jabuti/stage.txt` ends with `ALLDONE`, and `grep -n "^## jabuti" RESULTS.md` finds the section.
+  - [ ] A3: the README has the jabuti export numbers and the trigger answer (T10).
+  - [ ] A4: T11's report is done, and nothing changed in README/RESULTS after it, except T12 fixes.
+  - [ ] A5: T12's report is all zeros.
+- **Test command:** the commands above.
+- **Gate:** none. The push before it is the orchestrator's call.
+- **Depends on:** all tasks
+
+## Out of scope
+
+- Improving recall or false alarms: no re-tuning, new augmentation, voice conversion or k-of-n rule.
+- Real recordings of people. No real person's audio enters the repo.
+- Making the repo public, releases and packages.
+
+## Open questions for the orchestrator
+
+1. **D1:** keep or rewrite the history with the name footer (owner).
+2. **"Revisor":** its definition was not given to the author of this plan. T12 uses the minimum checklist above; the Revisor's list replaces or extends it.
+3. **Colab access:** who runs T06–T08, and how the code gets in. The default here is a `git bundle` upload, with no token. With a token, it must never reach a log, a cell output or `.git/config`.
+4. **First-word provenance:** the command, date and machine of the numbers in RESULTS.md. The owner knows them, or they stay "not recorded".
+5. **Private term list for T12:** the owner provides it outside git.
