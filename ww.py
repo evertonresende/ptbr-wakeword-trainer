@@ -722,6 +722,28 @@ def cmd_real(folder):
         print(f"{os.path.basename(f)}: {len(triggers(sc, times, thr, patience=pat))} disparos (nota máx {sc.max():.2f}, {len(x) / SR:.0f}s)")
 
 
+# ---------------------------------------------------------------- stamp
+def check_stamp(word, small, stamp=None):
+    """Registra em `work/stamp.json` qual palavra e qual `--small` fizeram este work/.
+
+    Vários `gen --part` chamam isto ao mesmo tempo: a gravação é atômica (temp + os.replace),
+    então quem lê nunca vê o arquivo pela metade. Mesma palavra e mesmo `--small` não
+    reescrevem; outra palavra ou outro `--small` param a etapa.
+    """
+    stamp = stamp or path("work", "stamp.json")
+    now = {"word": word, "small": small}
+    if os.path.exists(stamp):
+        with open(stamp, encoding="utf-8") as f:
+            if json.load(f) != now:
+                sys.exit(f"work/ é de outra palavra ou de outro --small ({stamp}). Apague work/ e out/ e rode de novo.")
+        return
+    os.makedirs(os.path.dirname(os.path.abspath(stamp)), exist_ok=True)
+    tmp = f"{stamp}.tmp{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(now, f, ensure_ascii=False)
+    os.replace(tmp, stamp)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["data", "gen", "feats", "train", "eval", "all", "real"])
@@ -737,11 +759,7 @@ if __name__ == "__main__":
         sys.exit(0)
     # work/ e out/ guardam o que já foi feito e as etapas pulam o que existe: outra palavra (ou --small)
     # por cima treinaria com as falas velhas sem avisar.
-    stamp, now = path("work", "stamp.json"), {"word": WORD, "small": a.small}
-    if os.path.exists(stamp) and json.load(open(stamp, encoding="utf-8")) != now:
-        sys.exit(f"work/ é de outra palavra ou de outro --small ({stamp}). Apague work/ e out/ e rode de novo.")
-    os.makedirs(path("work"), exist_ok=True)
-    json.dump(now, open(stamp, "w", encoding="utf-8"), ensure_ascii=False)
+    check_stamp(WORD, a.small)
     for c in (["data", "gen", "feats", "train", "eval"] if a.cmd == "all" else [a.cmd]):
         p("==", c)
         if c == "feats":
