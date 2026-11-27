@@ -1,0 +1,123 @@
+# ptbr-wakeword-trainer
+
+Train your own **wake word in Brazilian Portuguese**, for free, and run it **on a phone**.
+
+The pipeline makes thousands of synthetic voices say your word, mixes them into hours of real Portuguese speech, trains a small [openWakeWord](https://github.com/dscripka/openWakeWord) head, and scores it the way a phone hears it: 80 ms audio blocks, streaming, on voices the model never saw.
+
+> **Honest status.** The first word trained with this pipeline reached **70.5% detection at 0.38 false alarms per hour**, tested on 5 unseen synthetic voices. That is below the target (≥80% at ≤1 false alarm/h), and no real people have been measured yet. Details and lessons: [RESULTS.md](RESULTS.md).
+
+## Why
+
+- Commercial wake word engines for mobile are paid per device, and most free tools are English-first.
+- openWakeWord already has a good shared audio front-end (melspectrogram + speech embedding). A new word only needs a small head of ~200k parameters, trained in minutes on a GPU.
+- The hard part is the data: voices, similar-sounding words, and real background speech in Portuguese. That is what this repo does.
+
+## How it works
+
+1. **`data`**: downloads Piper pt-BR voices, the openWakeWord base models, and real Portuguese speech:
+   - [FLEURS pt_br](https://huggingface.co/datasets/google/fleurs);
+   - [Multilingual LibriSpeech pt](https://openslr.org/94);
+   - LibriSpeech English, optional.
+2. **`gen`**: [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) and Piper say three kinds of text:
+   - your word;
+   - the **hard negatives** (words that sound like it);
+   - common sentences.
+   It uses 40+ voices and voice mixes, with speed and intonation varied. Speakers are split so **test voices never appear in training**.
+3. **`feats`**: places each clip at the end of a 2 s window over noise, other people talking, or room reverb, then turns it into openWakeWord embeddings (16 × 96).
+4. **`train`**: a small MLP head (PyTorch). False alarms weigh more and more during training. The checkpoint is picked on a validation stream, never on the test.
+5. **`eval`**: builds an 8.5 h test stream of real speech with 1,500 synthetic utterances inserted at known times. It runs `openwakeword.Model` block by block, like a phone, and reports:
+   - recall;
+   - false alarms per **listening** hour;
+   - how often the hard negatives fire.
+   Threshold and patience (consecutive blocks) are chosen on validation only.
+
+## Quick start (Google Colab, GPU)
+
+```bash
+git clone <this repo> ww && cd ww
+cp words/jabuti.json words/myword.json   # edit name, positives, hard_negatives
+export WW_WORD=words/myword.json
+nohup bash colab/run_all.sh > run.log 2>&1 &   # survives a notebook cell timeout
+tail -F stage.txt   # "FAILED" here means: read the *.log of that step
+```
+
+- `python ww.py all --small` runs a tiny version first, to check the setup. Then delete `work/` and `out/` before the real run: the scripts keep finished steps, and stop if `work/` belongs to another word or another `--small`.
+- Every step can also run alone: `python ww.py data|gen|feats|train|eval`.
+- Outputs:
+  - `out/<name>.onnx` (the head);
+  - `out/report.json` (all the curves);
+  - `out/report.json` → `threshold_from_val` and `patience_from_val` (the operating point, chosen on validation; `ww.py real` uses it).
+
+**What to expect:**
+- **Disk:** ~7 GB for data and voices plus ~4 GB of intermediate files.
+- **Speed:** on a Colab T4, generating ~15k clips takes ~30 min. Training the head takes about a minute on an L4.
+- **Memory:** feature extraction runs one ONNX process per core, and each can grow to ~2 GB, so use a machine with plenty of RAM.
+
+⚠️ **What has and has not run.** The steps ran on the first word (see [RESULTS.md](RESULTS.md)) with this same pipeline. Still new and not run yet:
+- the word JSON loader in a full training;
+- the `jabuti` example;
+- `export_tflite.py head` and `check` (an earlier version of the check ran);
+- `colab/run_all.sh` from start to end in one go.
+
+Report what breaks.
+
+## Choosing a word
+
+A JSON file in `words/`:
+
+```json
+{ "name": "jabuti",
+  "positives": ["Jabuti", "Ei, Jabuti", "Oi, Jabuti"],
+  "hard_negatives": ["jabuticaba", "jaburu", "já busco", "tatu", "minuto"] }
+```
+
+- **3 syllables or more** is easier than 2. Rare sound combinations help.
+- **`hard_negatives` matter most.** Include:
+  - words that start the same;
+  - words that end the same;
+  - short phrases with the same syllables;
+  - names people say near the device.
+- A phrase that sounds *exactly* like the word cannot be learned as a negative; it will trigger. In our runs, one near-homophone was the main false trigger.
+- **Test with people.** Have each person say the word ~20 times and talk normally for 1 minute, then run `python ww.py real <folder>`. Synthetic voices are not enough to promise anything.
+
+## Running on a phone
+
+`python export_tflite.py mel` and `python export_tflite.py head` give you three TFLite files. Extra packages: `pip install tflite ai-edge-litert tensorflow`. `check` needs a CPU with AVX.
+
+| File | Input | Output |
+|---|---|---|
+| `melspectrogram_1760.tflite` | 1760 samples (int16 values as float32) | 8 × 32 |
+| `embedding_model.tflite` | 76 × 32 × 1 | 96 |
+| `<name>_head.tflite` | 16 × 96 | score 0–1 |
+
+**Per 1280-sample block (80 ms at 16 kHz):**
+1. Keep the last 1760 samples (the buffer starts with 480 zeros). Run the mel model on them, transform `x / 10 + 2`, and append the 8 new frames to a 76-frame window that starts filled with 1.
+2. Run the embedding model on that window and append the result to a 16-row window that starts filled with 0.
+3. Run the head on the 16 rows.
+
+**When to fire:** ignore the first 26 blocks (warm-up). Fire after `patience` consecutive blocks ≥ threshold, then stay deaf for 1 s. The count of consecutive blocks does not restart after firing (`tests/test_scoring.py` pins this).
+
+**Checking your port:**
+- `python export_tflite.py check <audio.wav> --reference out/reference.json` compares TFLite against ONNX and against `openwakeword.Model`. On the first word, an earlier version of this check measured a maximum difference of 4e-6, with triggers on the same blocks.
+- The reference JSON has the exact mel frames, embeddings and scores per block, so a port in another language can be unit-tested against it.
+
+Why the mel model is patched: the original has a dynamic `[1, 1]` input. Mobile runtimes without tensor resize silently run it with the wrong size, so the input is fixed to `[1, 1760]`.
+
+## Repo layout
+
+| File | What |
+|---|---|
+| `ww.py` | the whole pipeline (data, gen, feats, train, eval, real) |
+| `words/*.json` | one wake word per file |
+| `export_tflite.py` | TFLite export and checks for mobile |
+| `diag.py` | recall per voice, and which hard negatives fired |
+| `colab/` | dependency setup and the full run |
+| `tests/test_scoring.py` | the scoring rules (triggers, patience, false alarms per hour) |
+
+Code comments are in Portuguese.
+
+## License
+
+- Code: [Apache 2.0](LICENSE).
+- Datasets, voices and base models have their own licences: see [THIRD_PARTY.md](THIRD_PARTY.md).
+- ⚠️ Check the licence of the openWakeWord base models before shipping a product.

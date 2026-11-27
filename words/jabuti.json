@@ -1,0 +1,15 @@
+{
+  "name": "jabuti",
+  "positives": [
+    "Jabuti", "Jabuti!", "Jabuti?", "Jabuti.", "Ei, Jabuti", "Oi, Jabuti",
+    "Ô Jabuti", "E aí, Jabuti", "Fala, Jabuti", "Ei Jabuti!"
+  ],
+  "hard_negatives": [
+    "jabuticaba", "jaburu", "Jabaquara", "jabá", "jacaré", "jacuí", "Japeri", "Jaú",
+    "já busco", "já subi", "já pus", "já vou", "já tive", "já fui",
+    "batuta", "Babu", "tatu", "caju", "chuchu", "bambu", "urubu", "Pacu",
+    "tributo", "minuto", "absoluto", "estatuto", "reduto", "matuto",
+    "Ei, matuto", "Oi, Babu", "Fala, Juju", "Ô Jaú", "E aí, tatu",
+    "Comi jabuticaba", "Já vou aí", "Já busquei", "um caju", "Que batuta"
+  ]
+}
