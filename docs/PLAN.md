@@ -145,7 +145,8 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
 - **Files:**
   - `colab/run_all.sh`;
   - `tests/test_run_all.py`;
-  - `README.md` (Quick start: `WW_SAVE`).
+  - `README.md` (Quick start: `WW_SAVE`);
+  - `.gitignore` (add `/run_info.txt`).
 - **Behavior to add:**
   - After `setup`, write `run_info.txt` with:
     - UTC date and commit SHA (`git rev-parse HEAD`);
@@ -156,7 +157,8 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
   - At the end, append the disk use of `data voices models work out` (`du -sh`, relative paths).
   - `WW_SAVE=<folder>`: on `ALLDONE` and also on `FAILED`, copy into it:
     - `stage.txt`, `run_info.txt` and `*.log`;
-    - the small files of `out/` (`report.json`, `val_pick.json`, `head.pt`, `<name>.onnx`, `check.wav` when present).
+    - the small files of `out/` (`report.json`, `val_pick.json`, `head.pt`, `<name>.onnx`, `check.wav` when present);
+    - `models/melspectrogram.onnx` and `models/embedding_model.onnx` (`check` needs them, and only `ww.py data` downloads them).
 - **Acceptance:**
   - [ ] With the stubs from T03: `run_info.txt` exists and has the SHA line, `avx:` and the GPU line (`none` in CI).
   - [ ] `run_info.txt` has no absolute path, no host name and no environment dump. The test greps for `$HOME`, `/home/`, `/Users/` and the output of `hostname`.
@@ -202,9 +204,10 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
 ## T06. Smoke run on Colab (`WW_SMALL=1`) + export
 
 - **Goal:** find what breaks on a cheap run before the long one, including the TFLite packages.
+- **Files:** none in the repo. Everything stays in the runtime and in `$WW_SAVE`.
 - **Steps for the runner:**
-  1. Locally, on a `main` with green CI: `git bundle create ww.bundle main` and write down `git rev-parse main`. A bundle needs no token. If code reaches Colab another way, no token may end up in a log, a cell output or `.git/config`.
-  2. Start a Colab GPU runtime and upload `ww.bundle`. Then `git clone ww.bundle ww && cd ww && git rev-parse HEAD` must print the SHA from step 1.
+  1. Locally: `git fetch origin`, check that CI is green on `origin/main`, then `git bundle create ww.bundle origin/main` and write down `git rev-parse origin/main`. Bundle `origin/main`, not the local `main`: a local `main` can be behind. A bundle needs no token. If code reaches Colab another way, no token may end up in a log, a cell output or `.git/config`.
+  2. Start a Colab GPU runtime and upload `ww.bundle`. Then run `mkdir ww && cd ww && git init -q && git fetch -q ../ww.bundle refs/remotes/origin/main && git checkout -q FETCH_HEAD && git rev-parse HEAD`. It must print the SHA from step 1. A plain `git clone ww.bundle` does not work here: the bundle has no branch.
   3. Mount a folder that survives the runtime, and run `export WW_SAVE=<that folder>/smoke-<UTC date>`.
   4. Run `WW_SMALL=1 nohup bash colab/run_all.sh > run.log 2>&1 &`, then watch it with `tail -F stage.txt`.
   5. Run `pip install tflite ai-edge-litert tensorflow` and save the versions with `pip show tflite ai-edge-litert tensorflow > "$WW_SAVE/export_versions.txt"`.
@@ -212,7 +215,7 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
 - **Acceptance:**
   - [ ] `tail -1 stage.txt` ends with `ALLDONE`.
   - [ ] `$WW_SAVE` has `stage.txt`, `run_info.txt`, the logs, `report.json` and `check.wav`.
-  - [ ] In `run_info.txt`, the SHA equals the one from step 1, the GPU line is not `none`, and `avx: yes`.
+  - [ ] In `run_info.txt`, the SHA equals `origin/main` from step 1, the GPU line is not `none`, and `avx: yes`.
   - [ ] The three export commands exit 0, and `export.log` has the `disparos iguais:` line.
   - [ ] If the TFLite packages do not install on the runtime's Python: BLOQUEIO to the orchestrator. Do not change the Python version silently.
   - [ ] Every failure got an `F-xx` task (local test first), and the smoke ran again after the fix.
@@ -223,6 +226,7 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
 ## T07. Full jabuti run on Colab
 
 - **Goal:** the official jabuti result (A2).
+- **Files:** none in the repo. The results go to `$WW_SAVE`; T09 commits the small text files.
 - **Steps for the runner:**
   1. Use the same runtime as T06, or a new one with the same bundle.
   2. Run `rm -rf work out stage.txt *.log run_info.txt`. Keep `data/`, `voices/` and `models/`. The smoke stamp (`--small`) would stop the run anyway.
@@ -245,8 +249,9 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
 ## T08. TFLite export and check on the jabuti model
 
 - **Goal:** A3 on the real model.
+- **Files:** none in the repo. `export.log` and the TFLite files stay in `$WW_SAVE`; T10 quotes the numbers.
 - **Steps for the runner:**
-  1. Use the same runtime as T07, or a new CPU runtime with AVX, with `out/` restored from `$WW_SAVE`. The base models download again with `export_tflite.py mel`.
+  1. Use the same runtime as T07. Or use a new CPU runtime with AVX, with the T07 bundle checked out and `out/` and `models/` restored from `$WW_SAVE` (T04 saves the two `.onnx` base models; `export_tflite.py mel` downloads only the `.tflite` ones).
   2. Install the packages with the versions recorded in T06.
   3. Run `mel`, `head`, and `check out/check.wav --reference out/reference.json` into `export.log`. Copy `export.log` and `export_versions.txt` to `$WW_SAVE`.
 - **Acceptance:**
@@ -264,7 +269,8 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
 - **Goal:** the official jabuti result, with its run (A2).
 - **Files:**
   - `RESULTS.md`;
-  - `results/jabuti/report.json`, `results/jabuti/run_info.txt` and `results/jabuti/stage.txt` (small text files, copied from T07's `$WW_SAVE`). No model, audio or log goes into git.
+  - `results/jabuti/report.json`, `results/jabuti/run_info.txt` and `results/jabuti/stage.txt` (small text files, copied from T07's `$WW_SAVE`). No model, audio or log goes into git;
+  - `.gitignore`: anchor `stage.txt` to `/stage.txt`. Today the pattern also ignores `results/jabuti/stage.txt`.
 - **Acceptance:**
   - [ ] `RESULTS.md` has a `## jabuti` section with:
     - recall (with the number of positives);
@@ -275,6 +281,7 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
   - [ ] Every number equals `results/jabuti/report.json`. Check with `python -c "import json; r=json.load(open('results/jabuti/report.json'))['test_streaming_official']; print(r['recall'], r['fa_per_h'], r['hard_neg_fired'], r['n_pos'], r['listen_h'])"`.
   - [ ] The section has a verdict line against the target (≥ 80% at ≤ 1 FA/h). The result is shown as it is.
   - [ ] The first-word sections stay separate, and are labelled as the first word.
+  - [ ] `git check-ignore results/jabuti/stage.txt` prints nothing, and `git ls-files results/jabuti` lists the three files.
   - [ ] The three committed files have no absolute path, host name or e-mail: `grep -nE "/home/|/Users/|@" results/jabuti/*` prints nothing.
   - [ ] `.venv/bin/python -m pytest -q` is green.
 - **Test command:** the `python -c` and `grep` lines above.
@@ -315,6 +322,7 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
 ## T12. Leak sweep
 
 - **Goal:** nothing private in what would be published (A5).
+- **Files:** none, unless a hit must be fixed (then the file with the hit). The private term list never enters the repo.
 - **Scope:**
   - the tracked files of the last commit;
   - every commit message and patch reachable from `origin/main` (and from any other ref in `git ls-remote origin`).
@@ -345,6 +353,7 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
 ## T13. Final check of A1–A5
 
 - **Goal:** one report with evidence for each item of the definition of done, on the last commit.
+- **Files:** none. The evidence goes in the task report.
 - **Acceptance:**
   - [ ] A1: `.venv/bin/python -m pytest -q` is green, and `gh run list --workflow tests.yml --branch main -L 1 --json headSha,conclusion` shows `success` for `git rev-parse origin/main`.
   - [ ] A2: `tail -1 results/jabuti/stage.txt` ends with `ALLDONE`, and `grep -n "^## jabuti" RESULTS.md` finds the section.
