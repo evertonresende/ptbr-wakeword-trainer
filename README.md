@@ -41,7 +41,8 @@ nohup bash colab/run_all.sh > run.log 2>&1 &   # survives a notebook cell timeou
 tail -F stage.txt   # "FAILED" here means: read the *.log of that step
 ```
 
-- `python ww.py all --small` runs a tiny version first, to check the setup. Then delete `work/` and `out/` before the real run: the scripts keep finished steps, and stop if `work/` belongs to another word or another `--small`.
+- `WW_SMALL=1 bash colab/run_all.sh` runs the same script in a tiny version (`--small` on every step), to check the setup. Or run `python ww.py all --small` by hand.
+- After a small run, delete `work/` and `out/` before the real run: the scripts keep finished steps, and stop if `work/` belongs to another word or another `--small`.
 - Every step can also run alone: `python ww.py data|gen|feats|train|eval`.
 - Outputs:
   - `out/<name>.onnx` (the head);
