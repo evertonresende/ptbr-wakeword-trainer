@@ -1,17 +1,22 @@
-"""O encadeamento de colab/run_all.sh, com stubs no lugar do setup e do python.
+"""O encadeamento de colab/run_all.sh, com stubs no lugar do setup, do python e do git.
 
 Copia o run_all.sh para uma pasta temporária e põe um `colab/setup.sh` falso e um `python`
-falso (que anota os argumentos e falha sob pedido) na frente do PATH. Nenhum tempo é
-medido: os asserts só olham o stage.txt e as chamadas gravadas.
+falso (que anota os argumentos e falha sob pedido) na frente do PATH. O `git` também é
+falso, para o commit do run_info.txt não depender de um repositório real. Nenhum tempo é
+medido: os asserts só olham o stage.txt, o run_info.txt, a pasta do WW_SAVE e as chamadas
+gravadas.
 
 Roda com `.venv/bin/python -m pytest -q tests/test_run_all.py` ou `python tests/test_run_all.py`.
 """
 import os
 import shutil
+import socket
 import subprocess
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUN_ALL = os.path.join(RAIZ, "colab", "run_all.sh")
+
+SHA_STUB = "0123456789abcdef0123456789abcdef01234567"
 
 PY_STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$STUB_RECORD"
@@ -21,6 +26,13 @@ if [ -n "${WW_FAIL:-}" ] && [ "$*" = "$WW_FAIL" ]; then
 fi
 exit 0
 """
+
+GIT_STUB = """#!/usr/bin/env bash
+if [ "$1" = "rev-parse" ]; then
+  echo "%s"
+fi
+exit 0
+""" % SHA_STUB
 
 SETUP_STUB = """#!/usr/bin/env bash
 echo "setup falso"
@@ -39,18 +51,21 @@ def montar(base):
     shutil.copy(RUN_ALL, os.path.join(base, "colab", "run_all.sh"))
     escrever(os.path.join(base, "colab", "setup.sh"), SETUP_STUB)
     escrever(os.path.join(base, "bin", "python"), PY_STUB)
+    escrever(os.path.join(base, "bin", "git"), GIT_STUB)
 
 
-def rodar(base, small=False, fail=None):
+def rodar(base, small=False, fail=None, save=None):
     env = dict(os.environ)
     env["PATH"] = os.path.join(base, "bin") + os.pathsep + env["PATH"]
     env["STUB_RECORD"] = os.path.join(base, "chamadas.txt")
-    for chave in ("WW_SMALL", "WW_FAIL", "GEN_PARTS"):
+    for chave in ("WW_SMALL", "WW_FAIL", "GEN_PARTS", "WW_SAVE"):
         env.pop(chave, None)
     if small:
         env["WW_SMALL"] = "1"
     if fail:
         env["WW_FAIL"] = fail
+    if save:
+        env["WW_SAVE"] = save
     return subprocess.run(
         ["bash", os.path.join(base, "colab", "run_all.sh")],
         cwd=base, env=env, capture_output=True, text=True,
@@ -63,11 +78,17 @@ def stages(base):
 
 
 def chamadas(base):
+    # Só as chamadas do ww.py: a coleta de versões do run_info.txt também usa o python.
     caminho = os.path.join(base, "chamadas.txt")
     if not os.path.exists(caminho):
         return []
     with open(caminho, encoding="utf-8") as f:
-        return [linha.split() for linha in f if linha.strip()]
+        return [p for p in (linha.split() for linha in f if linha.strip()) if p[0] == "ww.py"]
+
+
+def run_info(base):
+    with open(os.path.join(base, "run_info.txt"), encoding="utf-8") as f:
+        return f.read()
 
 
 def test_script_tem_sintaxe_valida():
@@ -121,6 +142,56 @@ def test_sem_ww_small_nenhuma_chamada_tem_small(tmp_path):
     assert r.returncode == 0, r.stderr
     assert chamadas(base)
     assert not [c for c in chamadas(base) if "--small" in c]
+
+
+def test_run_info_tem_commit_avx_e_gpu(tmp_path):
+    base = str(tmp_path)
+    montar(base)
+    r = rodar(base)
+    assert r.returncode == 0, r.stderr
+    texto = run_info(base)
+    assert "commit: " + SHA_STUB in texto
+    assert "avx: yes" in texto or "avx: no" in texto
+    assert "gpu: none" in texto
+
+
+def test_run_info_sem_caminho_absoluto_nem_hostname(tmp_path):
+    base = str(tmp_path)
+    montar(base)
+    rodar(base)
+    texto = run_info(base)
+    assert "/home/" not in texto
+    assert "/Users/" not in texto
+    home = os.environ.get("HOME")
+    if home and home != "/":
+        assert home not in texto
+    host = socket.gethostname()
+    if host:
+        assert host not in texto
+
+
+def test_ww_save_copia_apos_sucesso(tmp_path):
+    base = str(tmp_path / "run")
+    destino = str(tmp_path / "save")
+    montar(base)
+    r = rodar(base, save=destino)
+    assert r.returncode == 0, r.stderr
+    nomes = set(os.listdir(destino))
+    assert {"stage.txt", "run_info.txt", "setup.log", "data.log", "eval.log"} <= nomes
+    with open(os.path.join(destino, "stage.txt"), encoding="utf-8") as f:
+        assert f.read().rstrip().endswith("ALLDONE")
+
+
+def test_ww_save_copia_apos_falha(tmp_path):
+    base = str(tmp_path / "run")
+    destino = str(tmp_path / "save")
+    montar(base)
+    r = rodar(base, fail="ww.py train", save=destino)
+    assert r.returncode != 0
+    nomes = set(os.listdir(destino))
+    assert {"stage.txt", "run_info.txt", "setup.log", "train.log"} <= nomes
+    with open(os.path.join(destino, "stage.txt"), encoding="utf-8") as f:
+        assert "FAILED" in f.read()
 
 
 if __name__ == "__main__":

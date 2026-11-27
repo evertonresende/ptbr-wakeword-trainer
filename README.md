@@ -42,6 +42,8 @@ tail -F stage.txt   # "FAILED" here means: read the *.log of that step
 ```
 
 - `WW_SMALL=1 bash colab/run_all.sh` runs the same script in a tiny version (`--small` on every step), to check the setup. Or run `python ww.py all --small` by hand.
+- `WW_SAVE=<folder> bash colab/run_all.sh` copies `stage.txt`, `run_info.txt`, the `*.log`, the small `out/` files (`report.json`, `val_pick.json`, `head.pt`, `<name>.onnx`, `check.wav`) and the two base `models/*.onnx` into `<folder>` after success and after failure. Point it at a mounted drive on Colab so the results survive a dead runtime.
+- `run_info.txt` is written after `setup` and records the UTC date, the commit SHA, the command, `WW_SMALL`, the GPU name, the CPU model, `avx: yes|no`, the RAM and the versions of Python, torch, onnxruntime, openwakeword, kokoro and piper-tts; the disk use of `data voices models work out` is appended at the end.
 - After a small run, delete `work/` and `out/` before the real run: the scripts keep finished steps, and stop if `work/` belongs to another word or another `--small`.
 - Every step can also run alone: `python ww.py data|gen|feats|train|eval`.
 - Outputs:
