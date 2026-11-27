@@ -128,11 +128,11 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
 - **Behavior to add:** `WW_SMALL=1` adds `--small` to every `ww.py` call.
 - **How to test:** copy `run_all.sh` into a temp folder, with a stub `colab/setup.sh` and a stub `python` first on `PATH`. The stub records its arguments and fails on demand. No timing in the asserts.
 - **Acceptance:**
-  - [ ] All stubs succeed: the last line of `stage.txt` ends with `ALLDONE`, and the exit code is 0.
-  - [ ] One `gen --part` stub fails: `stage.txt` has `FAILED`, the exit code is not 0, and `feats` is never called.
-  - [ ] A later step (for example `train`) fails: `FAILED`, exit code not 0, and `eval` is never called.
-  - [ ] With `WW_SMALL=1`, every recorded `ww.py` call has `--small`. Without it, none has.
-  - [ ] `bash -n colab/run_all.sh` passes, and `.venv/bin/python -m pytest -q` is green.
+  - [x] All stubs succeed: the last line of `stage.txt` ends with `ALLDONE`, and the exit code is 0.
+  - [x] One `gen --part` stub fails: `stage.txt` has `FAILED`, the exit code is not 0, and `feats` is never called.
+  - [x] A later step (for example `train`) fails: `FAILED`, exit code not 0, and `eval` is never called.
+  - [x] With `WW_SMALL=1`, every recorded `ww.py` call has `--small`. Without it, none has.
+  - [x] `bash -n colab/run_all.sh` passes, and `.venv/bin/python -m pytest -q` is green.
 - **Test command:** `.venv/bin/python -m pytest -q tests/test_run_all.py`
 - **Gate:** none
 - **Depends on:** —
