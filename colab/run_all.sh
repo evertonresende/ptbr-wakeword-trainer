@@ -67,6 +67,8 @@ for pid in "${pids[@]}"; do wait "$pid"; done
 st feats; python ww.py feats "${SMALL[@]}" > feats.log 2>&1
 st train; python ww.py train "${SMALL[@]}" > train.log 2>&1
 st eval; python ww.py eval "${SMALL[@]}" > eval.log 2>&1
+# O wav do `check` sai daqui: voz de teste, com a palavra e as parecidas. Antes do fim, e o save copia.
+st sample; python export_tflite.py sample out/check.wav > sample.log 2>&1
 # Uso de disco no fim, em caminhos relativos, para o run_info dizer onde o espaço foi.
 for d in data voices models work out; do
   [ -d "$d" ] && du -sh "$d" 2>/dev/null >> run_info.txt || true

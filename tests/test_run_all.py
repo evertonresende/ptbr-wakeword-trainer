@@ -96,11 +96,16 @@ def stages(base):
 
 def chamadas(base):
     # Só as chamadas do ww.py: a coleta de versões do run_info.txt também usa o python.
+    return [p for p in todas_chamadas(base) if p[0] == "ww.py"]
+
+
+def todas_chamadas(base):
+    # Tudo o que o `python` falso registrou, na ordem: ww.py e export_tflite.py.
     caminho = os.path.join(base, "chamadas.txt")
     if not os.path.exists(caminho):
         return []
     with open(caminho, encoding="utf-8") as f:
-        return [p for p in (linha.split() for linha in f if linha.strip()) if p[0] == "ww.py"]
+        return [linha.split() for linha in f if linha.strip()]
 
 
 def run_info(base):
@@ -159,6 +164,28 @@ def test_sem_ww_small_nenhuma_chamada_tem_small(tmp_path):
     assert r.returncode == 0, r.stderr
     assert chamadas(base)
     assert not [c for c in chamadas(base) if "--small" in c]
+
+
+def test_sample_roda_depois_do_eval_e_antes_do_alldone(tmp_path):
+    base = str(tmp_path)
+    montar(base)
+    r = rodar(base)
+    assert r.returncode == 0, r.stderr
+    # a coleta de versões do run_info.txt também usa o python, sem subcomando: fica de fora
+    ordem = [c[1] for c in todas_chamadas(base) if len(c) > 1]
+    assert ordem.index("eval") < ordem.index("sample")
+    # o sample é o export_tflite.py sample out/check.wav, e o ALLDONE é a última linha do stage
+    sample = [c for c in todas_chamadas(base) if c[:2] == ["export_tflite.py", "sample"]]
+    assert sample and sample[0][2] == "out/check.wav"
+    assert stages(base)[-1].endswith("ALLDONE")
+
+
+def test_sample_nao_roda_se_o_eval_falha(tmp_path):
+    base = str(tmp_path)
+    montar(base)
+    r = rodar(base, fail="ww.py eval")
+    assert r.returncode != 0
+    assert "sample" not in [c[1] for c in todas_chamadas(base) if len(c) > 1]
 
 
 def test_run_info_tem_commit_avx_e_gpu(tmp_path):
@@ -221,7 +248,7 @@ def test_ww_save_copia_apos_sucesso(tmp_path):
     r = rodar(base, save=destino)
     assert r.returncode == 0, r.stderr
     nomes = set(os.listdir(destino))
-    assert {"stage.txt", "run_info.txt", "setup.log", "data.log", "eval.log"} <= nomes
+    assert {"stage.txt", "run_info.txt", "setup.log", "data.log", "eval.log", "sample.log"} <= nomes
     assert {"report.json", "val_pick.json", "head.pt", "myword.onnx", "check.wav"} <= nomes
     assert {"melspectrogram.onnx", "embedding_model.onnx"} <= nomes
     with open(os.path.join(destino, "stage.txt"), encoding="utf-8") as f:
