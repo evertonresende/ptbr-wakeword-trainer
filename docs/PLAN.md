@@ -160,10 +160,10 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
     - the small files of `out/` (`report.json`, `val_pick.json`, `head.pt`, `<name>.onnx`, `check.wav` when present);
     - `models/melspectrogram.onnx` and `models/embedding_model.onnx` (`check` needs them, and only `ww.py data` downloads them).
 - **Acceptance:**
-  - [ ] With the stubs from T03: `run_info.txt` exists and has the SHA line, `avx:` and the GPU line (`none` in CI).
-  - [ ] `run_info.txt` has no absolute path, no host name and no environment dump. The test greps for `$HOME`, `/home/`, `/Users/` and the output of `hostname`.
-  - [ ] With `WW_SAVE` set, the folder has `stage.txt`, `run_info.txt` and the logs, after success and after failure.
-  - [ ] `.venv/bin/python -m pytest -q` is green.
+  - [x] With the stubs from T03: `run_info.txt` exists and has the SHA line, `avx:` and the GPU line (`none` in CI).
+  - [x] `run_info.txt` has no absolute path, no host name and no environment dump. The test greps for `$HOME`, `/home/`, `/Users/` and the output of `hostname`.
+  - [x] With `WW_SAVE` set, the folder has `stage.txt`, `run_info.txt` and the logs, after success and after failure.
+  - [x] `.venv/bin/python -m pytest -q` is green.
 - **Test command:** `.venv/bin/python -m pytest -q tests/test_run_all.py`
 - **Gate:** none
 - **Depends on:** T03
