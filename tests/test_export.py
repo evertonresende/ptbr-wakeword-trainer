@@ -80,6 +80,54 @@ def test_amostra_tem_30s_de_fala_livre_sem_evento(tmp_path):
     assert dur - coberto >= 30.0, (dur, coberto)
 
 
+def test_amostra_poe_o_aquecimento_antes_do_primeiro_evento(tmp_path):
+    # Uma positiva em 1,2 s: o vão antes dela é curto demais para as margens, mas tem que haver
+    # pelo menos WARM blocos de fala livre ANTES dela no wav, ou ela cai no aquecimento do check.
+    ev = [("pos", 1.2, 2.2), ("pos", 30.0, 31.0), ("pos", 40.0, 41.0), ("pos", 50.0, 51.0),
+          ("pos", 60.0, 61.0)]
+    ev += [("neg", float(t), float(t) + 1.0) for t in (80, 90, 100, 110, 120)]
+    rng = np.random.default_rng(2)
+    dur = 160.0
+    n = int(dur * 16000)
+    x = (rng.standard_normal(n) * 1000).astype(np.int16)
+    src = os.path.join(str(tmp_path), "stream_test.npz")
+    np.savez(src, x=x, events=json.dumps(ev), hours=dur / 3600)
+    dst = os.path.join(str(tmp_path), "check.wav")
+    usadas = ex.sample(dst, src=src)
+
+    warm = ex.WARM * ex.FRAME / 16000
+    assert all(u["new_start"] >= warm - 1e-6 for u in usadas), usadas
+    info = sf.info(dst)
+    assert info.frames / info.samplerate <= 180.0
+
+
+def test_amostra_nao_passa_de_180s_nem_aborta_com_vaos_de_4s(tmp_path):
+    # 10 falas de 12,4 s com margem formam janelas de 14,9 s (duas coladas, as outras com 4 s de
+    # vão). As janelas ocupam 149 s, então `room` = 31 s, e nove vãos de 4 s não cabem inteiros
+    # (só dão 28 s). Antes o código pulava o vão que não cabia e abortava com 28 s; agora trunca
+    # os 3 s restantes e fecha em 180 s exatos em amostras, sem passar do teto por arredondamento.
+    dur_ev, win = 12.4, 14.9
+    wins, w0 = [], 0.0
+    for k in range(10):
+        wins.append((w0, w0 + win))
+        w0 += win + (0.0 if k == 0 else 4.0)  # a janela 1 cola na 0; as demais têm 4 s de vão
+    ev = []
+    for k, (wa, _) in enumerate(wins):
+        a = wa + 1.0
+        ev.append(("pos" if k % 2 == 0 else "neg", a, a + dur_ev))
+    dur = wins[-1][1] + 0.5  # folga para o último evento não cair no teste de `b + after > dur`
+    rng = np.random.default_rng(3)
+    x = (rng.standard_normal(int(dur * 16000)) * 1000).astype(np.int16)
+    src = os.path.join(str(tmp_path), "stream_test.npz")
+    np.savez(src, x=x, events=json.dumps(ev), hours=dur / 3600)
+
+    d = np.load(src)
+    audio, usadas, fala_livre = ex.build_sample(d["x"], json.loads(str(d["events"])))
+    assert len(audio) <= int(ex.SAMPLE_MAX * 16000)
+    assert len(usadas) == 10
+    assert sum(b - a for a, b in fala_livre) >= 30.0
+
+
 def test_amostra_falha_sem_5_de_cada_tipo(tmp_path):
     rng = np.random.default_rng(1)
     n = int(60 * 16000)

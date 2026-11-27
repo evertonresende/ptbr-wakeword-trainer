@@ -85,35 +85,88 @@ def plan_sample(events, dur, n=SAMPLE_N, before=SAMPLE_BEFORE, after=SAMPLE_AFTE
 
 
 def build_sample(x, events):
-    """Monta o wav: falas inseridas (com a margem) e fala livre, na ordem do tempo.
+    """Monta o wav: fala livre de aquecimento, depois as falas e a fala livre na ordem do tempo.
 
     Devolve (áudio int16, falas usadas com o tempo novo, trechos de fala livre que entraram).
-    Cada fala escolhida entra inteira; a fala livre só cede até caber em `SAMPLE_MAX`, mas
-    nunca abaixo de 30 s de áudio sem evento.
+    Tudo é contado em amostras inteiras, então o total nunca passa de `SAMPLE_MAX` pelo
+    arredondamento. Antes do primeiro evento vão ao menos `WARM` blocos de fala livre: o
+    `check` descarta esses blocos, e um evento ali dentro não contaria como disparo.
     """
     chosen, speech = plan_sample(events, len(x) / ww.SR)
-    events_total = sum(c["w1"] - c["w0"] for c in chosen)
-    room = SAMPLE_MAX - events_total
-    if room < 30.0:
-        raise SystemExit(f"as falas escolhidas ocupam {events_total:.1f} s; sobra {room:.1f} s para a fala livre")
-    pieces = [(c["w0"], c["w1"], x[int(c["w0"] * ww.SR): int(c["w1"] * ww.SR)], c) for c in chosen]
-    used_speech, t = [], events_total
+    sr = ww.SR
+    max_n = int(SAMPLE_MAX * sr)  # o teto é controlado em amostras, não em segundos soltos
+    min_n = int(30.0 * sr)
+    warm_n = WARM * FRAME  # 2,08 s: o aquecimento que o `check` descarta
+    before_n = int(round(SAMPLE_BEFORE * sr))
+    after_n = int(round(SAMPLE_AFTER * sr))
+    one_n = int(round(1.0 * sr))  # menor trecho de fala livre aceito
+
+    # O `plan_sample` pode fechar a fala livre com um resto < 1 s; um trecho assim não serve.
+    speech = [(a, b) for a, b in speech if int(round(b * sr)) - int(round(a * sr)) >= one_n]
+
+    # Cada fala entra com a margem inteira, medida em amostras para o arredondamento não encolher.
+    ev = []
+    for c in chosen:
+        s, e = int(round(c["start"] * sr)), int(round(c["end"] * sr))
+        ev.append((max(0, s - before_n), e + after_n, s, e, c))
+    ev.sort(key=lambda p: p[0])
+    ev_n = sum(j - i for i, j, _, _, _ in ev)
+    room = max_n - ev_n
+    if room < min_n:
+        raise SystemExit(f"as falas escolhidas ocupam {ev_n / sr:.1f} s; sobra {room / sr:.1f} s "
+                         f"para pelo menos {min_n / sr:.0f} s de fala livre")
+
+    # Aquecimento primeiro: fala livre antes de qualquer evento, até passar dos `WARM` blocos
+    # (vãos curtos podem precisar de mais de um). Reordenar é seguro: os trechos livres não
+    # cobrem evento nenhum, e no wav eles viram um bloco contínuo de fala livre. O resto de um
+    # vão consumido pela metade fica para o corpo.
+    spans = []
     for a, b in speech:
-        if t + (b - a) > SAMPLE_MAX:
-            continue  # este vão não cabe; um menor adiante ainda pode
-        pieces.append((a, b, x[int(a * ww.SR): int(b * ww.SR)], None))
-        used_speech.append((a, b))
-        t += b - a
-    if sum(b - a for a, b in used_speech) < 30.0:
-        raise SystemExit(f"a amostra só coube com {sum(b - a for a, b in used_speech):.1f} s de fala livre")
-    pieces.sort(key=lambda p: p[0])
-    out, used, t = [], [], 0.0
-    for w0, w1, seg, c in pieces:
+        i, j = int(round(a * sr)), int(round(b * sr))
+        if j - i >= one_n:
+            spans.append((i, j))
+    budget, warm, free_n, li = room, [], 0, 0
+    while li < len(spans) and free_n < warm_n:
+        i, j = spans[li]
+        take = min(j - i, warm_n - free_n, budget)
+        if take < one_n:
+            break
+        warm.append((i, i + take))
+        free_n += take
+        budget -= take
+        if take < j - i:
+            spans[li] = (i + take, j)  # o resto do vão fica para o corpo
+        else:
+            li += 1
+
+    # Mais fala livre: vãos inteiros até o alvo do `plan_sample`, respeitando o teto. O que passa
+    # do alvo ou do espaço é truncado (>= 1 s), em vez de pular o vão inteiro como antes.
+    target_n = int(SAMPLE_SPEECH * sr)
+    body = []
+    for i, j in spans[li:]:
+        if free_n >= target_n:
+            break
+        take = min(j - i, target_n - free_n, budget)
+        if take < one_n:
+            continue
+        body.append((i, i + take))
+        free_n += take
+        budget -= take
+    if free_n < min_n:
+        raise SystemExit(f"a amostra só coube com {free_n / sr:.1f} s de fala livre")
+
+    head = np.concatenate([x[i:j] for i, j in warm])
+    out, t = [head.astype(np.int16)], len(head)
+    items = [(i, j, c, s, e) for i, j, s, e, c in ev] + [(i, j, None, None, None) for i, j in body]
+    items.sort(key=lambda p: p[0])
+    used = []
+    for i, j, c, s, e in items:
         if c is not None:
-            used.append(dict(c, new_start=t + c["start"] - w0, new_end=t + c["end"] - w0))
-        out.append(seg)
-        t += len(seg) / ww.SR
-    return np.concatenate(out).astype(np.int16), used, used_speech
+            used.append(dict(c, new_start=(t + s - i) / sr, new_end=(t + e - i) / sr))
+        out.append(x[i:j].astype(np.int16))
+        t += j - i
+    assert t <= max_n, (t, max_n)
+    return np.concatenate(out).astype(np.int16), used, [(i / sr, j / sr) for i, j in warm + body]
 
 
 def sample(dst, src=None):
@@ -137,7 +190,7 @@ def compare_triggers(sc_a, times_a, sc_b, times_b, thr, patience=1):
     """
     ta = ww.triggers(np.asarray(sc_a), np.asarray(times_a), thr, patience=patience)
     tb = ww.triggers(np.asarray(sc_b), np.asarray(times_b), thr, patience=patience)
-    same = len(ta) == len(tb) and bool(np.allclose(ta, tb, atol=1e-6))
+    same = len(ta) == len(tb) and bool(np.allclose(ta, tb, rtol=0, atol=1e-6))
     return {"tflite": ta, "official": tb, "same": same, "thr": thr, "patience": patience}
 
 
