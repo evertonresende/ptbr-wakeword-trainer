@@ -610,7 +610,7 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 - **Gate:** none
 - **Depends on:** T04 (done)
 
-## T15. Licence of the openWakeWord base models (done)
+## T15. Licence of the openWakeWord base models
 
 - **Goal:** THIRD_PARTY.md says, in three labelled parts, what the upstream sources say about `melspectrogram` and `embedding_model`, what they do not say, and what the owner decided. Its line 3 says the same in short. README and RESULTS point to it.
 - **Owner's answers (2026-11-28):**
@@ -703,11 +703,136 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
       -q '[.[] | select(.author_association=="OWNER" or .author_association=="MEMBER" or .author_association=="COLLABORATOR")] | length'; done   # open 0 (five times)
   ```
   The planner ran it on 2026-11-28 on the local development VM with `ref=368c03716d1e92591906a84949bc477f3a834455`, and it printed the expected lines. T15 ran it again with `ref=main` on 2026-11-28, when `main` was still `368c037`, and it printed the same lines.
+- **Closing (planner, 2026-11-28, after review round 3).** Three implementer → reviewer rounds returned CHANGES, so the planner replans the close. Round 3 found no file to change. On 2026-11-28, before the reword, what was left was in the messages of two commits that existed only locally (`git branch -r --contains` printed nothing for either): `docs(plan): scope T15's leak grep to the files it edits` (`e818917` before the reword) and `docs(plan): fix the two stale records T15 left behind` (`bc6e70c` before the reword). Both get a new message on the same tree. This rewords commits that were never pushed, like the amend of `f0eccec` into `36d2cdd` before its push (T16 item 6), so the gate stays none: nothing is force-pushed and the published history does not change.
+  - **In:**
+    1. Round 3, finding 1 (the only blocker): before the reword, the message of `docs(plan): fix the two stale records T15 left behind` said that the 141-line T15 block moved the Kokoro link from line 512 to 515, but that block is below line 512. The 3 lines above it came from the same commit, `fb08c46`: a step-6 row in the step table and the T15 and T16 rows in the task table.
+    2. Round 3, finding 2: the same old message said "T16 item 4" for T16 step 4, named item 6 (a stale SHA) as the precedent for stale line citations, and leaned on T11's row check, which covers T11's table, not T16's prose. The new message drops both of those sentences.
+    3. Round 2, finding 3: before the reword, the message of `docs(plan): scope T15's leak grep to the files it edits` said "The box only returned 0 when it was in fact run at `af21fc3`". With `B=ab0e527` the old box printed 3 lines on `f12d646`, and with `B=af21fc3` it printed nothing. The new message gives only those measured outputs.
+  - **Out:** the three observations of round 3 (see **Not in scope**).
+  - **New messages, word for word.** Each block is a whole message, without the two-space indent of this list. The subjects stay the same. `reword-1` is for `docs(plan): scope T15's leak grep to the files it edits` and `reword-2` is for `docs(plan): fix the two stale records T15 left behind`.
+  ```text reword-1
+  docs(plan): scope T15's leak grep to the files it edits
+
+  T15's leak box grepped the whole `git diff $B`. On `f12d646`, with
+  `B=ab0e527`, it printed 3 lines, all in T16's CI-actions text (item 7,
+  its acceptance box and its test command), which T15 did not write. With
+  `B=af21fc3` it printed nothing.
+
+  Scope the grep to THIRD_PARTY.md, README.md and RESULTS.md, the three
+  files T15 edits. The verification header said "on top of `af21fc3`"; it
+  now says "on top of `f12d646` with `B=ab0e527`". The other boxes that
+  use `B` need no change: with `B=ab0e527` they print what they expect on
+  `f12d646`.
+  ```
+  ```text reword-2
+  docs(plan): fix the two stale records T15 left behind
+
+  T16 step 4 pointed at `docs/PLAN.md:512` as "the same kind of hit T12
+  allowed". The commit that wrote it, `fb08c46`, also added 3 lines above
+  line 512: a step-6 row in the step table (line 50) and the T15 and T16
+  rows in the task table (lines 70-71). So the Kokoro source link it
+  means is now at line 515.
+
+  T11's Notes still said in the present tense that the base-model licence
+  "stays ⚠️", which no longer matches THIRD_PARTY.md row 8 (✅ by the
+  owner's decision of 2026-11-28). The sentence is now in the past tense
+  and points at T15.
+
+  Both edits replace one line with one line, so no other line of
+  docs/PLAN.md moves.
+  ```
+  - **Step 1, the reword.** Run it from the repo root, on a clean tree, with `HEAD` on the planner's commit `docs(plan): plan the T15 close as a reword of two local commits`. It reads the two blocks above from this file and rebuilds every commit after `f12d646` on the same tree, with the same author (name, e-mail, date) and committer (name, e-mail). Only the two commits above get a new message; the others keep theirs byte for byte. It stops if any of them is on a remote, moves the branch only if `HEAD` did not move meanwhile, and prints one `<old> <new>` line per commit. It changes no file, no index entry and no `git config`, and it does not push.
+  ```
+  (
+  set -eu
+  cd "$(git rev-parse --show-toplevel)"
+  test -z "$(git status --porcelain)"
+  test "$(git log -1 --format=%s)" = "docs(plan): plan the T15 close as a reword of two local commits"
+  git fetch origin --quiet
+  M=$(mktemp -d); trap 'rm -rf "$M"' EXIT
+  msg() { awk -v k="$1" '$0 == "  ```text " k {f=1; next} f && $0 == "  ```" {exit} f {sub(/^  /, ""); print}' docs/PLAN.md; }
+  msg reword-1 > "$M/1"; msg reword-2 > "$M/2"; test -s "$M/1"; test -s "$M/2"
+  OLD=$(git rev-parse HEAD); NEW=$(git rev-parse f12d646)
+  for c in $(git rev-list --reverse f12d646..HEAD); do
+    test -z "$(git branch -r --contains "$c")"
+    case "$(git log -1 --format=%s "$c")" in
+      "docs(plan): scope T15's leak grep to the files it edits") cp "$M/1" "$M/m" ;;
+      "docs(plan): fix the two stale records T15 left behind") cp "$M/2" "$M/m" ;;
+      *) git cat-file commit "$c" | sed '1,/^$/d' > "$M/m" ;;
+    esac
+    NEW=$(GIT_AUTHOR_NAME="$(git log -1 --format=%an "$c")" GIT_AUTHOR_EMAIL="$(git log -1 --format=%ae "$c")" \
+          GIT_AUTHOR_DATE="$(git log -1 --format=%ad --date=raw "$c")" \
+          GIT_COMMITTER_NAME="$(git log -1 --format=%cn "$c")" GIT_COMMITTER_EMAIL="$(git log -1 --format=%ce "$c")" \
+          git commit-tree "$c^{tree}" -p "$NEW" -F "$M/m")
+    test "$(git rev-parse "$NEW^{tree}")" = "$(git rev-parse "$c^{tree}")"
+    echo "$c $NEW"
+  done
+  git update-ref -m "T15 close: reword two local commits" HEAD "$NEW" "$OLD"
+  )
+  ```
+  - **Step 2, commit C.** Only `docs/PLAN.md`, in three places: the T15 heading gets back ` (done)`, the box below goes from `- [ ]` to `- [x]`, and one line goes right under the box, indented four spaces, with the three lines that step 1 printed:
+  ```text
+  - **Run** (<date>, local development VM): step 1 printed `<old> <new>` as `<o1> <n1>`, `<o2> <n2>` and `<o3> <n3>` (old is before the reword), and the closing check printed every expected value.
+  ```
+  Run the closing check with that edit in the tree, then `.venv/bin/python -m pytest -q`, then commit with this message:
+  ```text close-c
+  docs(plan): close T15 after the reword of two local commits
+
+  The two reworded messages now say only what the closing check
+  reproduces, on the same trees as before. The closing box is ticked with
+  the SHAs that the reword printed, and the T15 heading says "(done)"
+  again.
+  ```
+  ```
+  msg() { awk -v k="$1" '$0 == "  ```text " k {f=1; next} f && $0 == "  ```" {exit} f {sub(/^  /, ""); print}' docs/PLAN.md; }
+  git add docs/PLAN.md && git commit -q -F <(msg close-c)
+  ```
+  - **Review scope of this round:** the two new messages, the planner's commit, commit C and the closing check. The files T15 edited and the text it prescribed passed round 3 and are not reviewed again: a new finding there is an observation, not CHANGES, unless it shows that something is false.
+  - **Acceptance:**
+    - [ ] The closing check below prints every expected value: run by the implementer before commit C, with C's edit in the tree, and by the reviewer on the final `HEAD`.
+  - **Closing check** (from the repo root; expected output after `#`):
+  ```
+  msg() { awk -v k="$1" '$0 == "  ```text " k {f=1; next} f && $0 == "  ```" {exit} f {sub(/^  /, ""); print}' docs/PLAN.md; }
+  sha() { git log f12d646..HEAD --format='%H %s' | grep -F " $1" | cut -d' ' -f1; }
+  N1=$(sha "docs(plan): scope T15's leak grep to the files it edits")
+  N2=$(sha "docs(plan): fix the two stale records T15 left behind")
+  P2=$(sha "docs(plan): plan the T15 close as a reword of two local commits")
+  echo $N1 $N2 $P2 | wc -w                                                   # 3
+  git log --reverse --format=%s f12d646..HEAD                                # the three subjects above in that order, then C's after commit C
+  git rev-parse "$N1^{tree}" "$N2^{tree}"                                    # 57da17135defa6a0dde1786967b6f9871fcf7d0c, 3b667e4e30c5bb3c1a47800f701332187ed92701
+  diff <(git cat-file commit "$N1" | sed '1,/^$/d') <(msg reword-1) && echo same   # same
+  diff <(git cat-file commit "$N2" | sed '1,/^$/d') <(msg reword-2) && echo same   # same
+  git fetch origin --quiet; git branch -r --contains "$N1" | wc -l           # 0
+  git log ab0e527..HEAD --format='%ae%n%ce' | grep -vc 'users\.noreply\.github\.com$'   # 0
+  git log ab0e527..HEAD --format=%B | grep -cE '@[A-Za-z0-9]'               # 0
+  git log ab0e527..HEAD --format='%(trailers)' | grep -c .                  # 0
+  git diff --numstat "$P2"                                                   # 3, 2, docs/PLAN.md (C's edit)
+  # what the two new messages state
+  git diff ab0e527 f12d646 | grep -cE '^\+.*@[A-Za-z0-9]'                    # 3
+  git diff ab0e527 f12d646 | grep -E '^\+.*@[A-Za-z0-9]' | grep -cE 'CI actions|Item 7|uses: actions/'   # 3
+  git diff af21fc3 f12d646 | grep -cE '^\+.*@[A-Za-z0-9]'                    # 0
+  git diff "$N1~" "$N1" | grep -c '^-.*on top of `af21fc3`'                  # 1
+  git diff "$N1~" "$N1" | grep -c '^+.*on top of `f12d646` with `B=ab0e527`' # 1
+  git diff -U0 ab0e527 f12d646 -- THIRD_PARTY.md README.md RESULTS.md | grep -o '^@@ [^@]*@@' | paste -sd' ' # @@ -137 +137 @@ @@ -91 +91 @@ @@ -3 +3 @@ @@ -8 +8 @@ @@ -22,0 +23,24 @@
+  git log ab0e527..f12d646 --format='%(trailers)' | grep -c .                # 0
+  git diff -U0 ab0e527 fb08c46 -- docs/PLAN.md | grep -o '^@@ [^@]*@@' | head -3 | paste -sd' ' # @@ -39 +39 @@ @@ -49 +49,2 @@ @@ -68,0 +70,2 @@
+  git show fb08c46:docs/PLAN.md | sed -n '50p;70p;71p' | cut -d'|' -f2 | tr -d ' '   # 6, T15, T16
+  git show ab0e527:docs/PLAN.md | sed -n 512p | grep -c 'Kokoro-82M'         # 1
+  git show fb08c46:docs/PLAN.md | sed -n 515p | grep -c 'Kokoro-82M'         # 1
+  git log --reverse --format=%h -S'docs/PLAN.md:512`)' -- docs/PLAN.md | head -1   # fb08c46
+  git diff -U0 "$N2~" "$N2" | grep -o '^@@ [^@]*@@' | paste -sd' '          # @@ -521 +521 @@ @@ -731 +731 @@
+  sed -n 8p THIRD_PARTY.md | grep -c "✅ \*\*by the owner's decision (2026-11-28)"   # 1
+  .venv/bin/python -m pytest -q                                              # exit 0
+  ```
+  On 2026-11-28, on the local development VM, the planner ran step 1, a stand-in for commit C and the closing check in a scratch clone, with this text committed on top of `bc6e70c`. Step 1 printed three `<old> <new>` lines, and the closing check printed every expected value.
 - **Not in scope:**
   - writing that upstream licenses either file for commercial use: both are ✅ only by the owner's decision (answers 1 and 2);
   - removing the ⚠️ from `README.md:137`: the owner kept it (answer 3);
   - opening or commenting on upstream issues, or contacting anyone;
-  - code, tests, downloads, and the other THIRD_PARTY rows.
+  - code, tests, downloads, and the other THIRD_PARTY rows;
+  - round 3, observation 1, `THIRD_PARTY.md:32`: it quotes the upstream README under "What the sources say", and line 39 says that this Apache 2.0 is the licence of Google's original model, not one that openWakeWord gives its files;
+  - round 3, observation 2, `THIRD_PARTY.md:3`: it is the wording of answer 3, and round 3 found no deviation from the task;
+  - round 3, observation 3, "on top of `f12d646`" in the verification header: nothing in it is false, because only `docs/PLAN.md` changed between `51a9cc3` and `f12d646` (`git diff --stat 51a9cc3 f12d646`).
 - **Gate:** none
 - **Depends on:** T12
 
