@@ -11,7 +11,7 @@ Official run of the example word (`words/jabuti.json`), full pipeline on Colab.
 - **Machine:** Tesla T4 GPU, Intel(R) Xeon(R) CPU @ 2.00GHz, 12.7 GiB of RAM.
 - **Commit:** `904bf4e96a6c2493863b5d2c447db76201ecf9eb`.
 
-All of the above comes from `results/jabuti/run_info.txt`.
+Command, `date_utc`, machine and commit come from `results/jabuti/run_info.txt`; the stage start and end times come from `results/jabuti/stage.txt`.
 
 | Set | Recall | FA/h (listening h) | Stream | Hard negatives that fire |
 |---|---|---|---|---|

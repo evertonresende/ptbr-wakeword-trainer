@@ -392,9 +392,9 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 
 - **Goal:** the official jabuti result, with its run (A2).
 - **Verification (2026-11-28, on top of `3d881ed`):** every acceptance command was rerun and passed.
-  - `grep -nE '/home/|/Users/|/root/|[^[:space:]]@[^[:space:]]' results/jabuti/*` prints nothing (exit 1).
+  - `grep -nE '/home/|/Users/|/root/|[^[:space:]]@|@[^[:space:]]' results/jabuti/*` prints nothing (exit 1).
   - `sha256sum results/jabuti/run_info.txt` prints `7a4345fadbacd39cf0264e28af5846212c899ba27b908bd304a52fe3f69354f5`.
-  - `python -c "import json; r=json.load(open('results/jabuti/report.json'))['test_streaming_official']; print(r['recall'], r['fa_per_h'], r['hard_neg_fired'], r['n_pos'], r['listen_h'])"` prints `0.8416666666666667 1.4054490777547084 0.005 600 7.826679866319439`, which the section rounds to 84.2%, 1.41, 0.5%, 600 and 7.83 h.
+  - `.venv/bin/python -c "import json; r=json.load(open('results/jabuti/report.json'))['test_streaming_official']; print(r['recall'], r['fa_per_h'], r['hard_neg_fired'], r['n_pos'], r['listen_h'])"` prints `0.8416666666666667 1.4054490777547084 0.005 600 7.826679866319439`, which the section rounds to 84.2%, 1.41, 0.5%, 600 and 7.83 h.
   - `git check-ignore results/jabuti/stage.txt` prints nothing (exit 1), and `git ls-files results/jabuti` lists `report.json`, `run_info.txt` and `stage.txt`.
   - `.venv/bin/python -m pytest -q` prints `42 passed`.
 - **Files:**
@@ -408,14 +408,14 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
     - hard negatives that fire (%);
     - threshold and patience, and whether they came from validation or from the default.
   - [x] The section gives the command, the UTC date, the machine (GPU, CPU, RAM) and the commit SHA, all taken from `run_info.txt`.
-  - [x] Every number equals `results/jabuti/report.json`. Check with `python -c "import json; r=json.load(open('results/jabuti/report.json'))['test_streaming_official']; print(r['recall'], r['fa_per_h'], r['hard_neg_fired'], r['n_pos'], r['listen_h'])"`.
+  - [x] Every number equals `results/jabuti/report.json`. Check with `.venv/bin/python -c "import json; r=json.load(open('results/jabuti/report.json'))['test_streaming_official']; print(r['recall'], r['fa_per_h'], r['hard_neg_fired'], r['n_pos'], r['listen_h'])"`.
   - [x] The hours shown next to FA/h are `listen_h` from `report.json`. Stream hours (`hours`) only appear with that label. Never copy the `h` from the `OFICIAL` line of `eval.log`: it prints `hours` (`ww.py:704`). No code fix for that print: it is inside `cmd_eval`, which needs torch, so there is no cheap local test.
   - [x] The section has a verdict line against the target (≥ 80% at ≤ 1 FA/h). The result is shown as it is.
   - [x] The first-word sections stay separate, and are labelled as the first word.
   - [x] `git check-ignore results/jabuti/stage.txt` prints nothing, and `git ls-files results/jabuti` lists the three files.
-  - [x] The three committed files have no absolute path, host name or e-mail: `grep -nE '/home/|/Users/|/root/|[^[:space:]]@[^[:space:]]' results/jabuti/*` prints nothing. An `@` with a space on each side is allowed: `run_all.sh` copies the CPU model from `/proc/cpuinfo`, and Colab's reads `Intel(R) Xeon(R) CPU @ 2.00GHz`. The pattern still catches `user@host` and every e-mail of T12's check 1. (Decided 2026-11-28: the first pattern, with a bare `@`, failed on that CPU line.)
+  - [x] The three committed files have no absolute path, host name or e-mail: `grep -nE '/home/|/Users/|/root/|[^[:space:]]@|@[^[:space:]]' results/jabuti/*` prints nothing. An `@` with a space on each side is allowed: `run_all.sh` copies the CPU model from `/proc/cpuinfo`, and Colab's reads `Intel(R) Xeon(R) CPU @ 2.00GHz`. Any `@` with a non-space on either side is flagged, so the pattern catches `user@host` and every e-mail of T12's check 1. (Decided 2026-11-28: the first pattern, with a bare `@`, failed on that CPU line; the second, which needed a non-space on both sides, also let `@handle` and `user@` pass.)
   - [x] `.venv/bin/python -m pytest -q` is green.
-- **Test command:** the `python -c` and `grep` lines above.
+- **Test command:** the `.venv/bin/python -c` and `grep` lines above.
 - **Gate:** none
 - **Depends on:** T07
 
