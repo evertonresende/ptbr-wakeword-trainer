@@ -610,7 +610,7 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 - **Gate:** none
 - **Depends on:** T04 (done)
 
-## T15. Licence of the openWakeWord base models
+## T15. Licence of the openWakeWord base models (done)
 
 - **Goal:** THIRD_PARTY.md says, in three labelled parts, what the upstream sources say about `melspectrogram` and `embedding_model`, what they do not say, and what the owner decided. Its line 3 says the same in short. README and RESULTS point to it.
 - **Owner's answers (2026-11-28):**
@@ -789,7 +789,8 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
   ```
   - **Review scope of this round:** the two new messages, the planner's commit, commit C and the closing check. The files T15 edited and the text it prescribed passed round 3 and are not reviewed again: a new finding there is an observation, not CHANGES, unless it shows that something is false.
   - **Acceptance:**
-    - [ ] The closing check below prints every expected value: run by the implementer before commit C, with C's edit in the tree, and by the reviewer on the final `HEAD`.
+    - [x] The closing check below prints every expected value: run by the implementer before commit C, with C's edit in the tree, and by the reviewer on the final `HEAD`.
+    - **Run** (2026-11-28, local development VM): step 1 printed `<old> <new>` as `e818917a4fde80f32388a8c7ac25064a47d0ef72 483c89e40410e4c62b13c732a1b8436763590b9d`, `bc6e70c04af465e06ebb5b8c0b83e6587b347a2b 5c5edd6e7743dc8a923a0dda836ccd5c1f99f475` and `e2a629ab5eb5a45e72b4eaee059cf9b1cde7cb00 3c93bfab260bc0efca7fb24ad3bfe6fd4f60bf60` (old is before the reword), and the closing check printed every expected value.
   - **Closing check** (from the repo root; expected output after `#`):
   ```
   msg() { awk -v k="$1" '$0 == "  ```text " k {f=1; next} f && $0 == "  ```" {exit} f {sub(/^  /, ""); print}' docs/PLAN.md; }
