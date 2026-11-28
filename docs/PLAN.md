@@ -36,7 +36,7 @@ T03 run_all tested ─> T04 run record ─> T05 check audio + triggers ─┤
                                                                     v
                     T06 smoke (GPU) ─> T07 full run (GPU) ─┬─> T08 export (GPU) ─> T10 README export
                                                            └─> T09 RESULTS jabuti
-                    T09 + T10 + T14 ─> T11 claims audit ─> T12 leak sweep ─> T13 final check
+                    T09 + T10 + T14 ─> T11 claims audit ─> T12 leak sweep ─> T15 base-model licence ─> T16 clean-up + CI ─> T13 final check
 T04 ─> T14 run-record hygiene ─> T11
 ```
 
@@ -46,7 +46,8 @@ T04 ─> T14 run-record hygiene ─> T11
 | 2 | T04, then T05 | no (both edit `colab/run_all.sh`) |
 | 3 | T06, then T07, then T08 | no (same runtime) |
 | 4 | T09, T10 | yes (RESULTS.md vs README.md) |
-| 5 | T11, T12, T13 | no |
+| 5 | T11, T12 | no |
+| 6 | T15, then T16 (T16 ends with T13) | no (T13's evidence must cover T15's edits) |
 | any time before T11 | T14 | yes, but not at the same time as T10 (both edit `README.md`) |
 
 | Id | Title | Gate | Depends on | Effort |
@@ -66,6 +67,8 @@ T04 ─> T14 run-record hygiene ─> T11
 | T12 | Leak sweep | none | D1, T11 | 1 h |
 | T13 | Final check of A1–A5 | none | all | 0.5 h |
 | T14 | Run-record hygiene | none | T04 | 1 h |
+| T15 | Licence of the openWakeWord base models | none | T12 | 0.5 h |
+| T16 | Clean-up: plan records, CI actions, then T13 | none | T15 | 1 h, plus waiting for CI |
 
 Effort is implementation time. For GPU tasks it is the runner's work. The wall-clock time of `run_all.sh` was not measured when this plan was written; T06 and T07 have run it from start to end since, and their `stage.txt` gives the times.
 
@@ -577,11 +580,12 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
   - [ ] A1: `.venv/bin/python -m pytest -q` is green, and `gh run list --workflow tests.yml --branch main -L 1 --json headSha,conclusion` shows `success` for `git rev-parse origin/main`.
   - [ ] A2: `tail -1 results/jabuti/stage.txt` ends with `ALLDONE`, and `grep -n "^## jabuti" RESULTS.md` finds the section.
   - [ ] A3: the README has the jabuti export numbers and the trigger answer (T10).
-  - [ ] A4: T11's report is done, and nothing changed in README/RESULTS after it, except T12 fixes.
-  - [ ] A5: T12's report is all zeros.
+  - [ ] A4: T11's report is done, and nothing changed in README/RESULTS after it, except T12 fixes and T15's licence lines (`README.md:137`, `RESULTS.md:91`). T12 fixed nothing, and `36d2cdd` is the last commit before T15 that touches either file, so `git diff -U0 36d2cdd HEAD -- README.md RESULTS.md | grep -o '^@@ [^@]*@@'` prints only `@@ -137 +137 @@` and `@@ -91 +91 @@`.
+  - [ ] A5: T12's report is all zeros, T16's rerun of checks 1–4 on `origin/main` finds nothing outside the allowed cases, and the reviewer ran check 5 again on the commits after `36d2cdd`.
 - **Test command:** the commands above.
+- **Who runs it:** T16, as its last step.
 - **Gate:** none. The push before it is the orchestrator's call.
-- **Depends on:** all tasks
+- **Depends on:** every other task, and T16 steps 1–4
 
 ## T14. Run-record hygiene (done)
 
@@ -606,6 +610,147 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 - **Gate:** none
 - **Depends on:** T04 (done)
 
+## T15. Licence of the openWakeWord base models
+
+- **Goal:** THIRD_PARTY.md says, in three labelled parts, what the upstream sources say about `melspectrogram` and `embedding_model`, what they do not say, and what the owner decided. README and RESULTS point to it.
+- **Owner's answer (2026-11-28):** question 2 (a verdict on this licence), answered "pode usar comercialmente".
+- **BLOQUEIO (planner, 2026-11-28), only for `embedding_model`** (`.onnx` and `.tflite`): the upstream README's "License" section says "All of the included pre-trained models are licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International license". `embedding_model` is a pre-trained model shipped in the same release (the README: it "gains its strong performance from extensive pre-training"), and no upstream source gives it a licence of its own. So T15 does not write that `embedding_model` may be used commercially: it stays ⚠️ until the owner answers open question 6. `melspectrogram` is a fixed-parameter transform, not a pre-trained model at face value, so the owner's decision applies to it.
+- **Sources** (read on 2026-11-28; upstream `main` at `368c03716d1e92591906a84949bc477f3a834455`):
+  1. `README.md`, "License" (line 278): the sentence above, and "All of the code in this repository is licensed under the **Apache 2.0** license."
+  2. `README.md`, "Model Architecture" (lines 154 and 156): "an ONNX implementation of Torch's melspectrogram function with fixed parameters is used"; the embedding model "is provided by Google as a TFHub module under an Apache-2.0 license. For openWakeWord, this model was manually re-implemented"; it "gains its strong performance from extensive pre-training on large amounts of data".
+  3. `notebooks/converting_google_speech_embedding_model.ipynb`: `reimplemented_model.set_weights(embedding_model.get_weights())`, so the weights are Google's.
+  4. Kaggle `google/speech-embedding` (the page the notebook links): the API `www.kaggle.com/api/v1/models/google/speech-embedding/get` gives `instances[0].licenseName` = `Apache 2.0` (framework `tensorFlow1`, version 1). The README's link `tfhub.dev/google/speech_embedding/1` returns 404.
+  5. `openwakeword/__init__.py`: the two files are in `FEATURE_MODELS`, apart from the wake-word `MODELS`. The README's "Pre-Trained Models" table lists only wake-word models. `LICENSE` and `setup.py` say Apache 2.0, for the code.
+  6. Release `v0.5.1`: the notes have no licence text.
+  7. Issues #313, #338, #346, #348 and #357 ask this exact question. All five are open, with 0 comments from the owner, a member or a collaborator.
+- **Text to paste, word for word** (without the two-space indent of this list). `THIRD_PARTY.md` line 8 is replaced by this one line. It stays one line, so the `THIRD_PARTY.md` line numbers that T11 cites stay valid:
+  ```markdown
+  | `melspectrogram` + `embedding_model` (release v0.5.1: the `.onnx` files that `ww.py data` downloads and the `.tflite` files that `export_tflite.py mel` downloads) | shared base that ships with your head | none per file upstream: see [openWakeWord base models](#openwakeword-base-models) | `melspectrogram`: ✅ by the owner's decision (2026-11-28), not by an upstream licence; `embedding_model`: ⚠️ **unclear, waiting for the owner's confirmation** | github.com/dscripka/openWakeWord/releases/tag/v0.5.1 |
+  ```
+  This section goes at the end of `THIRD_PARTY.md`, after line 22 and one blank line:
+  ```markdown
+  ## openWakeWord base models
+
+  Read on 2026-11-28 from upstream `main` at commit `368c037` (github.com/dscripka/openWakeWord/tree/368c03716d1e92591906a84949bc477f3a834455). Quotes are as the README renders them.
+
+  **What the sources say**
+
+  - README, "License": "All of the code in this repository is licensed under the Apache 2.0 license. All of the included pre-trained models are licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International license due to the inclusion of datasets with unknown or restrictive licensing as part of the training data."
+  - README, "Model Architecture", on `melspectrogram`: "an ONNX implementation of Torch's melspectrogram function with fixed parameters is used".
+  - The same section, on `embedding_model`: "This model is provided by Google as a TFHub module under an Apache-2.0 license. For openWakeWord, this model was manually re-implemented", and it "gains its strong performance from extensive pre-training on large amounts of data".
+  - `notebooks/converting_google_speech_embedding_model.ipynb` copies the weights of Google's model into that re-implementation: `reimplemented_model.set_weights(embedding_model.get_weights())`.
+  - Google's `speech_embedding` model on Kaggle (`google/speech-embedding`, TensorFlow1, version 1) lists its licence as Apache 2.0: www.kaggle.com/models/google/speech-embedding. The README's TF Hub link now returns 404.
+
+  **What the sources do not say**
+
+  - No upstream file gives `melspectrogram` or `embedding_model` a licence of its own. The "License" section names neither file. The "Pre-Trained Models" table lists only wake-word models, and the code keeps the two files apart from them (`FEATURE_MODELS`, not `MODELS`, in `openwakeword/__init__.py`), but no text says that the licence sentence leaves them out.
+  - The Apache 2.0 above is the licence of Google's original model. It is not a licence that openWakeWord gives to its `embedding_model` files.
+  - Issues #313, #338, #346, #348 and #357 (github.com/dscripka/openWakeWord/issues) ask this question. On 2026-11-28 all five are open, with no reply from the maintainer.
+
+  **What the owner decided (2026-11-28)**
+
+  - `melspectrogram` may be used commercially. The README describes it as a fixed-parameter transform, not as a trained model. This is the owner's decision, not an upstream licence.
+  - `embedding_model`: not recorded yet. It is a pre-trained model, and the licence sentence above can be read to include it, so the owner's answer is recorded for this file only after the owner confirms it with that sentence in view. Until then it stays ⚠️.
+  - Check again if upstream answers one of those issues or changes its README.
+  ```
+  `README.md` line 137 is replaced by:
+  ```markdown
+  - ⚠️ openWakeWord base models: the owner decided on 2026-11-28 that `melspectrogram` may be used commercially; `embedding_model` waits for the owner's confirmation. Sources and decision: [THIRD_PARTY.md](THIRD_PARTY.md#openwakeword-base-models).
+  ```
+  `RESULTS.md` line 91 is replaced by:
+  ```markdown
+  3. **Base model licence.** The openWakeWord `embedding_model` is still ⚠️ (waiting for the owner's confirmation); `melspectrogram` was decided on 2026-11-28. See [THIRD_PARTY.md](THIRD_PARTY.md#openwakeword-base-models).
+  ```
+- **Files:** `THIRD_PARTY.md`, `README.md`, `RESULTS.md`, and this plan (ticking the boxes, in a separate `docs(plan)` commit).
+- **Acceptance** (`B` is the commit T15 starts from: `B=$(git rev-parse HEAD)` before the first edit):
+  - [ ] The upstream state has not changed: the source check below prints `1` six times, then `1`, `Apache 2.0`, `404`, and `open 0` five times. If any line differs, stop and return BLOQUEIO with the new upstream text.
+  - [ ] `THIRD_PARTY.md` line 8 and the new section are the text above, word for word, and nothing else changed: `git diff -U0 $B -- THIRD_PARTY.md | grep -o '^@@ [^@]*@@'` prints only `@@ -8 +8 @@` and `@@ -22,0 +23,24 @@` (the planner pasted the text into a scratch copy and got these two lines).
+  - [ ] `README.md:137` and `RESULTS.md:91` are the lines above, word for word, and nothing else changed: `git diff -U0 $B -- README.md RESULTS.md | grep -o '^@@ [^@]*@@'` prints only `@@ -137 +137 @@` and `@@ -91 +91 @@`.
+  - [ ] No text says that `embedding_model` may be used commercially or is under Apache 2.0. `sed -n 8p THIRD_PARTY.md | grep -o '✅' | wc -l` prints `1` (the `melspectrogram` one), and the reviewer reads every hit of `grep -n 'embedding_model' THIRD_PARTY.md README.md RESULTS.md`.
+  - [ ] No GitHub login, issue author or product named in an issue enters the repo or a commit message: `git diff $B | grep -nE '^\+.*@[A-Za-z0-9]'` and `git log $B..HEAD --format=%B | grep -cE '@[A-Za-z0-9]'` print nothing and `0`.
+  - [ ] `.venv/bin/python -m pytest -q` exits 0 before each commit. Commit messages are in English, with no trailer (`git log $B..HEAD --format='%(trailers)' | grep -c .` prints `0`).
+- **Test command** (the source check):
+  ```
+  U=$(gh api 'repos/dscripka/openWakeWord/contents/README.md?ref=main' -H 'Accept: application/vnd.github.raw')
+  for q in "All of the included pre-trained models are licensed under the" \
+           "license due to the inclusion of datasets with unknown or restrictive licensing as part of the training data." \
+           "an ONNX implementation of Torch's melspectrogram function with fixed parameters is used" \
+           "as a TFHub module under an" \
+           "For openWakeWord, this model was manually re-implemented" \
+           "gains its strong performance from extensive pre-training on large amounts of data"; do
+    printf '%s\n' "$U" | grep -cF "$q"; done                                            # 1 (six times)
+  gh api 'repos/dscripka/openWakeWord/contents/notebooks/converting_google_speech_embedding_model.ipynb?ref=main' \
+    -H 'Accept: application/vnd.github.raw' | grep -cF 'reimplemented_model.set_weights(embedding_model.get_weights())'   # 1
+  curl -s -A 'Mozilla/5.0' https://www.kaggle.com/api/v1/models/google/speech-embedding/get \
+    | python3 -I -c "import json,sys; print(json.load(sys.stdin)['instances'][0]['licenseName'])"   # Apache 2.0
+  curl -s -o /dev/null -w '%{http_code}\n' https://tfhub.dev/google/speech_embedding/1          # 404
+  for n in 313 338 346 348 357; do gh api repos/dscripka/openWakeWord/issues/$n -q .state | tr '\n' ' '
+    gh api "repos/dscripka/openWakeWord/issues/$n/comments?per_page=100" \
+      -q '[.[] | select(.author_association=="OWNER" or .author_association=="MEMBER" or .author_association=="COLLABORATOR")] | length'; done   # open 0 (five times)
+  ```
+  The planner ran it on 2026-11-28 on the local development VM with `ref=368c03716d1e92591906a84949bc477f3a834455`, and it printed the expected lines. It was not run with `ref=main` after that day.
+- **Not in scope:**
+  - writing that `embedding_model` may be used commercially (BLOQUEIO, open question 6);
+  - opening or commenting on upstream issues, or contacting anyone;
+  - code, tests, downloads, and the other THIRD_PARTY rows.
+- **Gate:** none
+- **Depends on:** T12
+
+## T16. Clean-up: plan records, CI actions, then T13
+
+- **Goal:** the plan's records say only what the files show, CI runs without the Node.js 20 warning, and T13 is ticked with evidence.
+- **Checked by the planner (2026-11-28, on `ab0e527`, local development VM):** every point the final DoD reviewer left matched the repo, so none was discarded. Item 6 is the planner's own finding.
+- **Items:**
+  1. **T08, run record.** "The checkpoint is the T07 bundle": the bundle is what was checked out, not a model checkpoint. "(only docs, `run_all.sh` and a test changed there)": `git diff --stat 904bf4e aa884d8` also lists `.gitignore` (from `9200e21`). Fix: "The checkout is the T07 bundle" and "(only docs, `.gitignore`, `run_all.sh` and a test changed there)".
+  2. **T09, verification header.** It says "on top of `3d881ed`", but the `grep` pattern and the `.venv/bin/python -c` command it lists were written later, by `f8ff42b` (`git show f8ff42b -- docs/PLAN.md`). Fix: run every listed command again, then write the SHA they ran on (`git rev-parse --short HEAD`) and their output. Do not only change the SHA.
+  3. **T10, verification.** The `grep -nE "dif máx|cabeça|disparos" export.log` line leaves out `:42` (`disparos no limiar 0.995 + paciência 3 (depois de 26 blocos de aquecimento):`). The next line runs `python -c`, but this machine has no `python` (`command -v python` prints nothing). Fix: add `:42` to the list; use `.venv/bin/python -c`, run it in `work/dl/t08-dl/full-2026-11-28/`, and check that it still prints `0.995 3`.
+  4. **T11, two citations.** The "4 vs 6 copies" row says "the `6` exists only in `RESULTS.md`", but the comment at `ww.py:447` has "6 cópias". The `URLS` acceptance line maps the five keys to "rows 8,10-12,14-17", but row 14 is Kokoro, which `ww.py:270` downloads with `KPipeline(..., repo_id="hexgrad/Kokoro-82M")`, not through `URLS`. Fix: "the `6` is only in `RESULTS.md` and in the comment at `ww.py:447`; round 2 is not in the code (`RESULTS.md:56`)", and "rows 8, 10-12 and 15-17 (`base` 8, `voices` 10-12, `fleurs` 15, `mls` 16, `libri` 17); row 14 (Kokoro) comes from `KPipeline` at `ww.py:270`".
+  5. **Open questions 1 and 2.** Q1 says "pending orchestrator force-push", but D1 records the push. Q2 says the Revisor's checklist was not given, but T12 ran checks 1–5, and the reviewer ran check 5. Fix: mark both "(resolved 2026-11-28)", one line each, pointing at D1 and T12.
+  6. **T11, review round 2 header (planner's finding).** It says "on top of `f0eccec`", but `git merge-base --is-ancestor f0eccec HEAD` fails. The reflog shows that `f0eccec` was amended into `36d2cdd`, and `git diff --stat f0eccec 36d2cdd` lists only `docs/PLAN.md`. Fix: "on top of the first version of `36d2cdd` (amended before the push; README.md and RESULTS.md are the same in both)".
+  7. **CI actions.** CI run `46129712674` (on `ab0e527`) warns on both jobs: "Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-python@v5." Fix: `actions/checkout@v7` and `actions/setup-python@v7` in `.github/workflows/tests.yml`. On 2026-11-28 these are the newest majors (releases `v7.0.1` and `v7.1.0`), and the planner checked that both `action.yml` files at tag `v7` say `using: node24` (`gh api 'repos/actions/<name>/contents/action.yml?ref=v7'`).
+  8. **T13.** No box is ticked. Step 5 below ticks them.
+- **Steps:**
+  1. Commit 1 (`ci: ...`): item 7, only `.github/workflows/tests.yml`.
+  2. Commit 2 (`docs(plan): ...`): items 1–6, only `docs/PLAN.md`.
+  3. The orchestrator pushes. On the pushed SHA, CI must conclude `success` on 3.11 and 3.13, with no `Node.js 20` annotation (test command below).
+  4. Run T12's checks 1–4 again with T12's commands on `origin/main`. Write each count in this task. Every hit must be an allowed case, a THIRD_PARTY.md source link that T15 added, or a third-party source link in T15's section of this plan (the same kind of hit T12 allowed at `docs/PLAN.md:512`). The planner's commit that wrote T15 adds 5 check-4 hits to `docs/PLAN.md`, all in T15: the release link of the row-8 text, the `tree` and `issues` links of the upstream repo, and the two `curl` URLs. The reviewer runs check 5 on the commits after `36d2cdd`.
+  5. Run each command of T13 (A1–A5), write its output next to its box, tick it, and commit (`docs(plan): ...`). A1 names the CI run id and the SHA from step 3. The CI of that docs-only commit is checked by the orchestrator after its push, as for T14.
+- **Acceptance:**
+  - [ ] Items 1–6 are fixed: the test command prints the expected values.
+  - [ ] Item 7: both `uses:` lines end in `@v7`, CI on the pushed SHA concluded `success`, and its annotations have no `Node.js 20` line.
+  - [ ] Leak checks 1–4 are rerun, with every hit allowed and the counts written here. Check 5 is the reviewer's report.
+  - [ ] T13 has five ticked boxes, each with its command output.
+  - [ ] Only `docs/PLAN.md` and `.github/workflows/tests.yml` changed (`git diff --stat <start>..HEAD`).
+  - [ ] `.venv/bin/python -m pytest -q` exits 0 before every commit. Messages are in English, with no trailer (`git log <start>..HEAD --format='%(trailers)' | grep -c .` prints `0`).
+- **Test command** (expected output after `#`):
+  ```
+  sec() { sed -n "/^## $1\./,/^## /p" docs/PLAN.md; }
+  sec T08 | grep -c 'The checkpoint is'                                  # 0
+  sec T08 | grep -c 'only docs, `.gitignore`, `run_all.sh` and a test'   # 1
+  sec T09 | grep -c '3d881ed'                                            # 0
+  sec T10 | grep -c '`python -c'                                         # 0
+  sec T10 | grep -c '(:42)'                                              # 1
+  sec T11 | grep -c 'exists only in `RESULTS.md`'                        # 0
+  sec T11 | grep -c 'ww.py:447'                                          # 1 or more
+  sec T11 | grep -c '14-17'                                              # 0
+  sec T11 | grep -c 'f0eccec'                                            # 0
+  sed -n '/^## Open questions/,$p' docs/PLAN.md | grep -c 'pending orchestrator force-push'   # 0
+  sec T13 | grep -c '\[ \]'                                              # 0
+  grep -E 'uses: actions/' .github/workflows/tests.yml                   # checkout@v7, setup-python@v7
+  R=$(gh repo view --json nameWithOwner -q .nameWithOwner)
+  ID=$(gh run list --workflow tests.yml --branch main -L 1 --json databaseId -q '.[0].databaseId')
+  for j in $(gh api repos/$R/actions/runs/$ID/jobs -q '.jobs[].id'); do
+    gh api repos/$R/check-runs/$j/annotations -q '.[].message'; done | grep -c 'Node.js 20'   # 0
+  .venv/bin/python -m pytest -q                                          # exit 0
+  ```
+  Before T16, the planner's run of the first eleven lines printed `1 0 1 1 0 1 0 1 1 1 5`, and the annotations line printed `2` (run `46129712674`).
+- **Not in scope:**
+  - the SHAs from before the D1 rewrite (`89a97c0`, `fe832d2`, the T05 commits, `750d373`): they record the history before the rewrite, which D1 explains;
+  - changing T12's record of the `36d2cdd` sweep (the rerun goes here);
+  - other workflow changes (Python versions, caching, pinning actions to a SHA).
+- **Gate:** none. Both pushes are the orchestrator's call.
+- **Depends on:** T15
+
 ## Out of scope
 
 - Improving recall or false alarms: no re-tuning, new augmentation, voice conversion or k-of-n rule.
@@ -619,3 +764,4 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 3. **Colab access:** who runs T06–T08, and how the code gets in. The default here is a `git bundle` upload, with no token. With a token, it must never reach a log, a cell output or `.git/config`.
 4. **First-word provenance (resolved 2026-11-28):** the numbers in RESULTS.md stay "machine not recorded". T11 adds no command or date that is not already in the file.
 5. **Private term list for T12 (resolved 2026-11-28):** the orchestrator already has it and gives it only to the reviewer, who runs check 5. It never goes into the repo, and T12 does not wait for the owner.
+6. **`embedding_model` licence (BLOQUEIO, 2026-11-28):** the owner answered "pode usar comercialmente". But the upstream README (`README.md:278` at `368c037`) says "All of the included pre-trained models are licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International license", `embedding_model` is a pre-trained model, and no upstream source gives it a licence of its own. The orchestrator takes this quote to the owner. Until then, T15 keeps `embedding_model` at ⚠️ and writes the commercial-use decision only for `melspectrogram`.
