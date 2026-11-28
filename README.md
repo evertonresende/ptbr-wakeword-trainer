@@ -59,7 +59,6 @@ tail -F stage.txt   # "FAILED" here means: read the *.log of that step
 ⚠️ **What has and has not run.** The steps ran on the first word (see [RESULTS.md](RESULTS.md)) with this same pipeline. Still new and not run yet:
 - the word JSON loader in a full training;
 - the `jabuti` example;
-- `export_tflite.py head` and `check` (an earlier version of the check ran);
 - `colab/run_all.sh` from start to end in one go.
 
 Report what breaks.
@@ -87,6 +86,17 @@ A JSON file in `words/`:
 
 `python export_tflite.py mel` and `python export_tflite.py head` give you three TFLite files. Extra packages: `pip install tflite ai-edge-litert tensorflow`. `check` needs a CPU with AVX.
 
+**Measured on jabuti** with `python export_tflite.py mel`, `python export_tflite.py head` and `python export_tflite.py check out/check.wav --reference out/reference.json`, on 2026-11-28 UTC, in a Colab runtime (the log shows a Tesla T4 GPU, but the TFLite check runs on the CPU through XNNPACK, and the CPU has AVX: `grep -c avx /proc/cpuinfo` = 2, `nproc` = 2), with `tflite` 2.18.0, `ai-edge-litert` 2.4.1 and `tensorflow` 2.21.0:
+
+| Measure | Value |
+|---|---|
+| mel, maximum difference TFLite vs ONNX | `1.5258789e-05` |
+| embedding, maximum difference TFLite vs ONNX | `3.4332275e-05` |
+| head on one fixed random input | TFLite `0.9984748`, ONNX `0.9984748` (each model's raw score, not a difference) |
+| streaming after 26 warm-up blocks, maximum difference TFLite vs `openwakeword.Model` | `1.1414289474487305e-05` |
+
+At the validation point (threshold 0.995, patience 3), both sides trigger at `[53.76, 60.72, 64.16, 67.52]` s: the triggers match.
+
 | File | Input | Output |
 |---|---|---|
 | `melspectrogram_1760.tflite` | 1760 samples (int16 values as float32) | 8 × 32 |
@@ -102,7 +112,7 @@ A JSON file in `words/`:
 
 **Checking your port:**
 - `python export_tflite.py sample out/check.wav` builds the wav the check needs from `work/stream_test.npz` (test voices only, never trained on). It keeps at least 30 s of real speech without any inserted word, at least 5 positives and 5 hard negatives with 1 s before and 1.5 s after each, at most 3 minutes in total, and prints the events it used with their times. It starts the wav with free speech so the events never land in the 26-block warm-up that `check` discards. `colab/run_all.sh` runs it right after `eval`, and `WW_SAVE` copies the wav out. The wav is never committed.
-- `python export_tflite.py check out/check.wav --reference out/reference.json` compares TFLite against ONNX and against `openwakeword.Model`. It reads `threshold_from_val` and `patience_from_val` from `out/report.json` and runs `ww.triggers` on both score series, so the answer is about the operating point the phone will use, not about an arbitrary 0.95. It prints the maximum difference after warm-up, the trigger times of each side, and one line `disparos iguais: sim` or `disparos iguais: não`. On the first word, an earlier version of this check measured a maximum difference of 4e-6, with triggers on the same blocks.
+- `python export_tflite.py check out/check.wav --reference out/reference.json` compares TFLite against ONNX and against `openwakeword.Model`. It reads `threshold_from_val` and `patience_from_val` from `out/report.json` and runs `ww.triggers` on both score series, so the answer is about the operating point the phone will use, not about an arbitrary 0.95. It prints the maximum difference after warm-up, the trigger times of each side, and one line `disparos iguais: sim` or `disparos iguais: não`.
 - The reference JSON has the exact mel frames, embeddings and scores per block, so a port in another language can be unit-tested against it.
 
 Why the mel model is patched: the original has a dynamic `[1, 1]` input. Mobile runtimes without tensor resize silently run it with the wrong size, so the input is fixed to `[1, 1760]`.
