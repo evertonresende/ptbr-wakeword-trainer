@@ -16,7 +16,7 @@ Rules for every task: [AGENTS.md](../AGENTS.md). This plan was written on 2026-1
 |---|---|
 | none | Runs on the local machine or in CI: code, tests, docs, small scripts. |
 | GPU | Needs a Colab runtime (GPU, or a CPU with AVX for TFLite). Never on the local machine. |
-| DONO | Only the repo owner can do or decide it (history rewrite, private term list, missing facts). |
+| DONO | Only the repo owner can do or decide it (history rewrite, missing facts). |
 
 ## Principles
 
@@ -36,7 +36,8 @@ T03 run_all tested ─> T04 run record ─> T05 check audio + triggers ─┤
                                                                     v
                     T06 smoke (GPU) ─> T07 full run (GPU) ─┬─> T08 export (GPU) ─> T10 README export
                                                            └─> T09 RESULTS jabuti
-                    T09 + T10 ─> T11 claims audit ─> T12 leak sweep (DONO) ─> T13 final check
+                    T09 + T10 + T14 ─> T11 claims audit ─> T12 leak sweep ─> T13 final check
+T04 ─> T14 run-record hygiene ─> T11
 ```
 
 | Step | Tasks | Can run in parallel |
@@ -46,6 +47,7 @@ T03 run_all tested ─> T04 run record ─> T05 check audio + triggers ─┤
 | 3 | T06, then T07, then T08 | no (same runtime) |
 | 4 | T09, T10 | yes (RESULTS.md vs README.md) |
 | 5 | T11, T12, T13 | no |
+| any time before T11 | T14 | yes, but not at the same time as T10 (both edit `README.md`) |
 
 | Id | Title | Gate | Depends on | Effort |
 |---|---|---|---|---|
@@ -60,9 +62,10 @@ T03 run_all tested ─> T04 run record ─> T05 check audio + triggers ─┤
 | T08 | TFLite export and check on the jabuti model | GPU | T05, T07 | 1 h |
 | T09 | "jabuti" section in RESULTS.md | none | T07 | 1 h |
 | T10 | Export numbers in the README | none | T08 | 1 h |
-| T11 | Claims audit of README, RESULTS, THIRD_PARTY | none | T09, T10 | 2 h |
-| T12 | Leak sweep | DONO | D1, T11 | 1 h |
+| T11 | Claims audit of README, RESULTS, THIRD_PARTY | none | T09, T10, T14 | 2 h |
+| T12 | Leak sweep | none | D1, T11 | 1 h |
 | T13 | Final check of A1–A5 | none | all | 0.5 h |
+| T14 | Run-record hygiene | none | T04 | 1 h |
 
 Effort is implementation time. For GPU tasks it is the runner's work; the wall-clock time of `run_all.sh` was never measured (it never ran from start to end).
 
@@ -329,12 +332,14 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 - **Steps for the runner:**
   1. Use the same runtime as T07. Or use a new CPU runtime with AVX, with the T07 bundle checked out and `out/` and `models/` restored from `$WW_SAVE` (T04 saves the two `.onnx` base models; `export_tflite.py mel` downloads only the `.tflite` ones).
   2. Install the packages with the versions recorded in T06.
-  3. Run `mel`, `head`, and `check out/check.wav --reference out/reference.json` into `export.log`. Copy `export.log` and `export_versions.txt` to `$WW_SAVE`.
+  3. Run `mel`, `head`, and `check out/check.wav --reference out/reference.json` into `export.log`. Copy `export.log` and `export_versions.txt` to `$WW_SAVE`. Also copy `models/melspectrogram_1760.tflite`, `models/embedding_model.tflite`, `out/jabuti_head.tflite` and `out/reference.json`: `run_all.sh` saves at `ALLDONE`, and these commands run by hand after that, so `save()` never sees them (T06 lost the two `.tflite` models this way).
+  4. On the same runtime, save the output of `grep -c avx /proc/cpuinfo` and of `nproc` into `$WW_SAVE`, next to `export.log`. They describe the runtime where T08 ran. Only if that is T07's runtime is the `nproc` also T07's; T07's `run_info.txt` has no `nproc` (T14 adds it for later runs).
 - **Acceptance:**
   - [ ] The three commands exit 0.
   - [ ] `out/jabuti_head.tflite` exists.
+  - [ ] `$WW_SAVE` has `melspectrogram_1760.tflite`, `embedding_model.tflite`, `jabuti_head.tflite` and `reference.json`.
   - [ ] `export.log` has the maximum difference lines (mel, embedding, head, streaming after warm-up) and the `disparos iguais:` line.
-  - [ ] The CPU has AVX: `grep -c avx /proc/cpuinfo` is > 0, and the output is saved next to `export.log`.
+  - [ ] The CPU has AVX: `grep -c avx /proc/cpuinfo` is > 0, and the output is saved next to `export.log`, with the output of `nproc`.
   - [ ] The result is recorded as it is, even if the triggers differ. In that case, add an `F-xx` task and rerun only T08.
 - **Test command:** `grep -E "dif máx|disparos iguais" export.log`
 - **Gate:** GPU
@@ -355,6 +360,7 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
     - threshold and patience, and whether they came from validation or from the default.
   - [ ] The section gives the command, the UTC date, the machine (GPU, CPU, RAM) and the commit SHA, all taken from `run_info.txt`.
   - [ ] Every number equals `results/jabuti/report.json`. Check with `python -c "import json; r=json.load(open('results/jabuti/report.json'))['test_streaming_official']; print(r['recall'], r['fa_per_h'], r['hard_neg_fired'], r['n_pos'], r['listen_h'])"`.
+  - [ ] The hours shown next to FA/h are `listen_h` from `report.json`. Stream hours (`hours`) only appear with that label. Never copy the `h` from the `OFICIAL` line of `eval.log`: it prints `hours` (`ww.py:704`). No code fix for that print: it is inside `cmd_eval`, which needs torch, so there is no cheap local test.
   - [ ] The section has a verdict line against the target (≥ 80% at ≤ 1 FA/h). The result is shown as it is.
   - [ ] The first-word sections stay separate, and are labelled as the first word.
   - [ ] `git check-ignore results/jabuti/stage.txt` prints nothing, and `git ls-files results/jabuti` lists the three files.
@@ -388,12 +394,12 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
     - kept as "not run": everything that still did not run (for example real people with `ww.py real`, the leave-one-voice-out script, `diag.py` on jabuti if it did not run).
   - [ ] Every disk, speed and memory number in the README has a source. It comes from the jabuti run (`du` in `run_info.txt`, step times in `stage.txt`) with date and machine, or it is labelled as the first word's, or it is removed.
   - [ ] The "Honest status" box agrees with RESULTS.md and mentions or links the jabuti result.
-  - [ ] The first-word numbers in RESULTS.md give a command, date and machine if the owner provided them. If not, the text says "machine not recorded". Nothing is guessed.
+  - [ ] The first-word numbers in RESULTS.md say "machine not recorded", in English like the rest of the file. No command or date is added that is not already in the file. Nothing is guessed (open question 4).
   - [ ] THIRD_PARTY.md covers every URL that `ww.py` (`URLS`) and `export_tflite.py` download, and nothing new without a licence.
   - [ ] The task report lists every number in README.md and RESULTS.md with its source.
 - **Test command:** `grep -nE "[0-9]" README.md RESULTS.md` (go through each hit), `grep -n "not run" README.md`
 - **Gate:** none
-- **Depends on:** T09, T10
+- **Depends on:** T09, T10, T14
 
 ## T12. Leak sweep
 
@@ -411,7 +417,7 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
      - `hf_[A-Za-z0-9]{30,}` (the Kokoro voice names such as `hf_alpha` are fine);
      - `AKIA[0-9A-Z]{16}`, `sk-[A-Za-z0-9]{20,}` and `-----BEGIN`.
   4. Links to a person's or an organization's profile. Only third-party source links (THIRD_PARTY.md, `ww.py` URLs) are allowed.
-  5. Private terms: names of the owner, companies, products and clients, and the first word. The list comes from the owner in a file outside git. Use it with `grep -f`. Never commit the list or copy it into a message.
+  5. Private terms: names of the owner, companies, products and clients, and the first word. Check 5 is run by the reviewer with the private term list it gets from the orchestrator; the list never goes into the repo. The list stays in a file outside git, the reviewer passes that file to `grep -f`, and the terms are never copied into a commit, a message or a report.
 - **Commands:**
   - files: `git grep -nIE '<pattern>' HEAD`;
   - history: `git log origin/main -p --format='%H%n%B' | grep -nE '<pattern>'`.
@@ -423,7 +429,7 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
   - [ ] Checks 1–5 give 0 hits in the history, outside the allowed cases and outside what D1 decided to keep.
   - [ ] The task report has each command with its hit count. The hits themselves are not committed.
 - **Test command:** the commands above.
-- **Gate:** DONO (the private term list).
+- **Gate:** none. Check 5 does not wait for the owner: the reviewer runs it with the list from the orchestrator.
 - **Depends on:** D1, T11
 
 ## T13. Final check of A1–A5
@@ -440,6 +446,29 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 - **Gate:** none. The push before it is the orchestrator's call.
 - **Depends on:** all tasks
 
+## T14. Run-record hygiene
+
+- **Goal:** the run record of a future run never shows data from an older run, and it records the core count.
+- **Why:**
+  - `run_info.txt` is only emptied after `setup`. If `setup` fails, `on_err` calls `save()`, which copies the `run_info.txt` of an older run into `$WW_SAVE`.
+  - `nproc` is not recorded, and feature extraction scales with `os.cpu_count()` (up to 6 workers in `parallel_windows`, `ncpu=os.cpu_count()` in `embed_clips`).
+  - `test_run_info_tem_commit_avx_e_gpu` asserts `gpu: none` without its own `nvidia-smi` stub, so it depends on the host's `nvidia-smi` and would fail whenever `nvidia-smi` returns a GPU name (not run on a GPU machine).
+- **Files:** `colab/run_all.sh`, `tests/test_run_all.py`, `README.md` (the `run_info.txt` bullet, line 46).
+- **Behavior:**
+  - Run `rm -f run_info.txt` before `st setup`.
+  - Add the line `info "nproc: …"`, guarded so it cannot fail. With `set -e` and `trap on_err ERR`, any line that exits non-zero turns the run into `FAILED`.
+- **Acceptance:**
+  - [ ] Red first: write an old `run_info.txt` with `commit: OLD`, make the setup stub fail, and set `WW_SAVE`. Then the exit code is not 0, `stage.txt` has `FAILED`, and no file in `$WW_SAVE` contains `OLD`. This test fails before changing `colab/run_all.sh` and passes after the fix.
+  - [ ] `run_info.txt` has `nproc: <integer>`. With a failing `nproc` stub first on `PATH`, it has `nproc: unknown` and the run still ends in `ALLDONE`.
+  - [ ] Every test that asserts `gpu: none` installs its own failing `nvidia-smi` stub (for example, by default in `montar()`).
+  - [ ] The README `run_info.txt` bullet lists `nproc`.
+  - [ ] `bash -n colab/run_all.sh` and `.venv/bin/python -m pytest -q` are green, and CI is green after the push.
+- **Not in scope:** resetting `stage.txt` or old `*.log` files at start, `ww.py`, the `save()` list, the running T07.
+- **Risk:** if T07 fails and a fix (`F-xx`) needs a new bundle after T14 lands, that bundle has `run_all.sh` changes the smoke run never saw. A rerun with no code fix keeps using the T06 bundle (`work/ww.bundle`, `904bf4e`).
+- **Test command:** `bash -n colab/run_all.sh && .venv/bin/python -m pytest -q tests/test_run_all.py`
+- **Gate:** none
+- **Depends on:** T04 (done)
+
 ## Out of scope
 
 - Improving recall or false alarms: no re-tuning, new augmentation, voice conversion or k-of-n rule.
@@ -451,5 +480,5 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 1. **D1 (resolved 2026-11-28):** option 2 — root message rewritten, pending orchestrator force-push.
 2. **"Revisor":** its definition was not given to the author of this plan. T12 uses the minimum checklist above; the Revisor's list replaces or extends it.
 3. **Colab access:** who runs T06–T08, and how the code gets in. The default here is a `git bundle` upload, with no token. With a token, it must never reach a log, a cell output or `.git/config`.
-4. **First-word provenance:** the command, date and machine of the numbers in RESULTS.md. The owner knows them, or they stay "not recorded".
-5. **Private term list for T12:** the owner provides it outside git.
+4. **First-word provenance (resolved 2026-11-28):** the numbers in RESULTS.md stay "machine not recorded". T11 adds no command or date that is not already in the file.
+5. **Private term list for T12 (resolved 2026-11-28):** the orchestrator already has it and gives it only to the reviewer, who runs check 5. It never goes into the repo, and T12 does not wait for the owner.
