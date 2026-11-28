@@ -170,6 +170,10 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
 
 ## T05. Check audio, and `check` compares triggers
 
+T05 has two parts. **T05a** is the behavior. It is in the unpushed commits `f82883b`, `bca535a`, `bd5812b` and `edbbd05`, plus the `fix(export)` commit on top of them (`750d373` before T05b). Review round 3 found no functional bug in it. **T05b** cleans those commits so they can be pushed. T05 is done only when both parts are done, and T06 waits for both.
+
+### T05a. Behavior (done, not pushed)
+
 - **Goal:** A3 can say "the triggers match" honestly.
 - **Why:**
   - Today `check` prints the blocks with score ≥ 0.95, not the triggers at the threshold and patience chosen on validation. If the model never reaches 0.95, both lists are empty and "they match" proves nothing.
@@ -200,6 +204,59 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
 - **Test command:** `.venv/bin/python -m pytest -q tests/test_export.py tests/test_run_all.py`
 - **Gate:** none
 - **Depends on:** T04
+
+### T05b. Clean the T05 commits before the push
+
+- **Goal:** the unpushed T05 commits pass T12 checks 1 and 4, follow the language of the history, and leave nothing untracked, so the orchestrator can push them.
+- **Why (review round 3):**
+  1. The message of `750d373` ends with a `Co-authored-by` trailer that has a tool name and a bot e-mail. AGENTS.md forbids both, and T12 check 1 on the history (`%B`) finds it. The implementer's runtime added this trailer to new commits in T01–T05, even after a fix. The repo does not add it: the hooks folder has only samples, and there is no `core.hooksPath` or `trailer.*` setting.
+  2. The subject and body of `750d373` are in Portuguese. Every other commit message is in English.
+  3. The comment of `test_amostra_usa_vaos_de_2s5_sem_descartar_sobra` (`tests/test_export.py`) says the 0.42 s rest "entra no corpo". The warm-up loop of `build_sample` does something else: when the rest of a gap would be < 1 s, the warm-up takes the whole 2.5 s gap.
+  4. The runtime left an untracked tool folder at the repo root. A `git add -A` would commit it.
+- **Files:**
+  - `tests/test_export.py` (that one comment; it stays in Portuguese, like the rest of the file);
+  - the history of `origin/main..HEAD`. It is not on `origin`, so no force-push is needed.
+- **Not in scope:**
+  - any change to `export_tflite.py`, `colab/run_all.sh`, `README.md` or test logic;
+  - a new SHA for `f82883b`, `bca535a`, `bd5812b` or `edbbd05`;
+  - editing this plan (the evidence goes in the task report);
+  - a `.gitignore` entry for the tool folder (it would put the tool name in a tracked file).
+- **Steps** (no interactive rebase). Before step 1, `git rev-parse --short HEAD~1` must print `750d373`, and `HEAD` must be the `docs(plan): ... T05` commit that wrote this section. If not, stop and return BLOQUEIO.
+  1. `git branch t05-backup HEAD`: a local safety net. Never push it; the orchestrator deletes it after the push.
+  2. `git reset --soft HEAD~2`: back to `edbbd05`. The changes of `750d373` and of the plan commit stay staged.
+  3. `git restore --staged docs/PLAN.md`.
+  4. Fix the comment in `tests/test_export.py`, then `git add tests/test_export.py`.
+  5. `git commit -F <message file outside the worktree>`: the same `fix(export)` change, with subject and body in English. No trailer, no name, no link, no e-mail. End the body with a plain sentence, not a `Word: text` line: git reads a last paragraph like `Tests: ...` as a trailer, and the trailer check fails. Only `export_tflite.py` and `tests/test_export.py` are staged.
+  6. `git add docs/PLAN.md && git commit -C t05-backup`: the plan commit again, with the same message.
+  7. Delete the untracked tool folder at the repo root (`git status --porcelain --untracked-files=all` names it).
+  8. Run the test command below. Make no commit after it. If a trailer is back after step 5 or 6, do not loop on `--amend`: return BLOQUEIO with the output of the trailer check.
+- **Acceptance** (all checked after the last commit):
+  - [ ] `git rev-list --count origin/main..HEAD` prints `6`, and `git merge-base --is-ancestor edbbd05 HEAD` exits 0.
+  - [ ] `git diff 750d373 HEAD -- export_tflite.py` and `git diff t05-backup HEAD -- docs/PLAN.md` print nothing.
+  - [ ] Only comment lines changed in `tests/test_export.py` since `750d373`, the phrase "a sobra entra no corpo" is gone, and the new comment says the warm-up takes the whole 2.5 s gap.
+  - [ ] No commit message in `origin/main..HEAD` has a trailer, an e-mail, a `Co-authored-by`, a `Signed-off-by` or a link. Every subject and body is in English; Portuguese appears only inside backticks, quoting program output such as `disparos iguais: sim|não`.
+  - [ ] `git status --porcelain --untracked-files=all` prints nothing.
+  - [ ] `.venv/bin/python -m pytest -q` exits 0.
+- **Test command** (expected output after `#`). Before T05b, every check from `grep -c 'a sobra entra no corpo'` to `git status` fails because of findings 1–4, and the `t05-backup` line fails because step 1 has not run:
+  ```
+  R=origin/main..HEAD
+  git rev-list --count $R                                        # 6
+  git merge-base --is-ancestor edbbd05 HEAD && echo ok           # ok
+  git diff 750d373 HEAD -- export_tflite.py                      # (nothing)
+  git diff t05-backup HEAD -- docs/PLAN.md                       # (nothing)
+  git diff -U0 750d373 HEAD -- tests/test_export.py | grep -E '^[+-][^+-]' | grep -vE '^[+-][[:space:]]*#'   # (nothing)
+  grep -c 'a sobra entra no corpo' tests/test_export.py          # 0
+  git log $R --format='%(trailers)' | grep -c .                  # 0
+  git log $R -p --format='%H%n%B' | grep -cE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'   # 0
+  git log $R --format=%B | grep -ciE 'co-authored-by|signed-off-by|https?://'   # 0
+  git log $R --format=%s | grep -c '[áàâãéêíóôõúç]'              # 0
+  git status --porcelain --untracked-files=all                   # (nothing)
+  .venv/bin/python -m pytest -q                                  # exit 0
+  ```
+  The reviewer also reads every message body for the language rule.
+- **Gate:** none. The push comes after the reviewer approves, and it is the orchestrator's call. It is a plain push.
+- **Depends on:** T05a and the plan commit that wrote this section.
+- **Effort:** 0.5 h.
 
 ## T06. Smoke run on Colab (`WW_SMALL=1`) + export
 
