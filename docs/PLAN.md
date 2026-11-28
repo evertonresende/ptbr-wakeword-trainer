@@ -393,7 +393,7 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 - **Goal:** the official jabuti result, with its run (A2).
 - **Files:**
   - `RESULTS.md`;
-  - `results/jabuti/report.json`, `results/jabuti/run_info.txt` and `results/jabuti/stage.txt` (small text files, copied from T07's `$WW_SAVE`). No model, audio or log goes into git;
+  - `results/jabuti/report.json`, `results/jabuti/run_info.txt` and `results/jabuti/stage.txt` (small text files, copied verbatim from T07's `$WW_SAVE` and never edited, not even to pass a check: they are the run's own record). No model, audio or log goes into git;
   - `.gitignore`: anchor `stage.txt` to `/stage.txt`. Today the pattern also ignores `results/jabuti/stage.txt`.
 - **Acceptance:**
   - [ ] `RESULTS.md` has a `## jabuti` section with:
@@ -407,7 +407,7 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
   - [ ] The section has a verdict line against the target (≥ 80% at ≤ 1 FA/h). The result is shown as it is.
   - [ ] The first-word sections stay separate, and are labelled as the first word.
   - [ ] `git check-ignore results/jabuti/stage.txt` prints nothing, and `git ls-files results/jabuti` lists the three files.
-  - [ ] The three committed files have no absolute path, host name or e-mail: `grep -nE "/home/|/Users/|@" results/jabuti/*` prints nothing.
+  - [ ] The three committed files have no absolute path, host name or e-mail: `grep -nE '/home/|/Users/|/root/|[^[:space:]]@[^[:space:]]' results/jabuti/*` prints nothing. An `@` with a space on each side is allowed: `run_all.sh` copies the CPU model from `/proc/cpuinfo`, and Colab's reads `Intel(R) Xeon(R) CPU @ 2.00GHz`. The pattern still catches `user@host` and every e-mail of T12's check 1. (Decided 2026-11-28: the first pattern, with a bare `@`, failed on that CPU line.)
   - [ ] `.venv/bin/python -m pytest -q` is green.
 - **Test command:** the `python -c` and `grep` lines above.
 - **Gate:** none
