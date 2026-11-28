@@ -2,14 +2,14 @@
 
 Train your own **wake word in Brazilian Portuguese**, for free, and run it **on a phone**.
 
-The pipeline makes thousands of synthetic voices say your word, mixes them into hours of real Portuguese speech, trains a small [openWakeWord](https://github.com/dscripka/openWakeWord) head, and scores it the way a phone hears it: 80 ms audio blocks, streaming, on voices the model never saw.
+The pipeline makes thousands of synthetic utterances say your word, mixes them into hours of real Portuguese speech, trains a small [openWakeWord](https://github.com/dscripka/openWakeWord) head, and scores it the way a phone hears it: 80 ms audio blocks, streaming, on voices the model never saw.
 
-> **Honest status.** The first word trained with this pipeline reached **70.5% detection at 0.38 false alarms per hour**, tested on 5 unseen synthetic voices. That is below the target (≥80% at ≤1 false alarm/h), and no real people have been measured yet. Details and lessons: [RESULTS.md](RESULTS.md).
+> **Honest status.** The example word (`jabuti`) reached **84.2% detection at 1.41 false alarms per hour**, tested on 5 unseen synthetic voices (600 test utterances): recall clears the 80% part of the target, false alarms do not clear the 1/h part. The first word reached **70.5% at 0.38 false alarms per hour**, below the target. No real people have been measured yet. Details and lessons: [RESULTS.md](RESULTS.md).
 
 ## Why
 
 - Commercial wake word engines for mobile are paid per device, and most free tools are English-first.
-- openWakeWord already has a good shared audio front-end (melspectrogram + speech embedding). A new word only needs a small head of ~200k parameters, trained in minutes on a GPU.
+- openWakeWord already has a good shared audio front-end (melspectrogram + speech embedding). A new word only needs a small head of ~214k parameters (`build_head()` in `ww.py`), trained in minutes on a GPU.
 - The hard part is the data: voices, similar-sounding words, and real background speech in Portuguese. That is what this repo does.
 
 ## How it works
@@ -52,14 +52,14 @@ tail -F stage.txt   # "FAILED" here means: read the *.log of that step
   - `out/report.json` → `threshold_from_val` and `patience_from_val` (the operating point, chosen on validation; `ww.py real` uses it).
 
 **What to expect:**
-- **Disk:** ~7 GB for data and voices plus ~4 GB of intermediate files.
-- **Speed:** on a Colab T4, generating ~15k clips takes ~30 min. Training the head takes about a minute on an L4.
-- **Memory:** feature extraction runs one ONNX process per core, and each can grow to ~2 GB, so use a machine with plenty of RAM.
+- **Disk:** the `jabuti` run used 6.1 GB of `data`, 181 MB of `voices`, 2.4 MB of `models`, 4.2 GB of `work` and 3.9 MB of `out` (`du` in `run_info.txt`, 2026-11-28 UTC on a Colab T4).
+- **Speed:** on that T4, `gen` produced 15,543 clips in 29m31s (`gen0.log`–`gen2.log` count them; `stage.txt` has the times, same run) and `train` ran 20,000 steps in 12m42s (`stage.txt`).
+- **Memory:** feature extraction splits real speech across one ONNX process per core, at most 6 (`WORKERS` in `ww.py`, one thread each), and embeds the rest in a single process that uses every core (`ncpu=os.cpu_count()`), so RAM use grows with the core count. Use a machine with plenty of RAM.
 
-⚠️ **What has and has not run.** The steps ran on the first word (see [RESULTS.md](RESULTS.md)) with this same pipeline. Still new and not run yet:
-- the word JSON loader in a full training;
-- the `jabuti` example;
-- `colab/run_all.sh` from start to end in one go.
+⚠️ **What has and has not run.** The steps ran on the first word (see [RESULTS.md](RESULTS.md)). The `jabuti` example ran through `colab/run_all.sh` from start to end, and `export_tflite.py head` and `check` ran on that model right after. Still not run:
+- real people, measured with `python ww.py real`;
+- the leave-one-voice-out script (not included in this repo);
+- `diag.py` on the `jabuti` model.
 
 Report what breaks.
 
