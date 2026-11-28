@@ -1,0 +1,8 @@
+02:58:08 setup
+02:58:47 data
+03:07:30 gen
+03:37:01 feats
+05:37:43 train
+05:50:25 eval
+06:40:58 sample
+06:41:01 ALLDONE

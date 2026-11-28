@@ -1,0 +1,19 @@
+date_utc: 2026-11-28T02:58:47Z
+commit: 904bf4e96a6c2493863b5d2c447db76201ecf9eb
+command: bash colab/run_all.sh
+WW_SMALL: 
+gpu: Tesla T4
+cpu: Intel(R) Xeon(R) CPU @ 2.00GHz
+avx: yes
+ram: 12.7 GiB
+python: 3.13.16
+torch: 2.14.1+cu130
+onnxruntime: 1.32.0
+openwakeword: 0.6.0
+kokoro: 0.9.4
+piper-tts: 1.8.0
+6.1G	data
+181M	voices
+2.4M	models
+4.2G	work
+3.9M	out
