@@ -260,10 +260,10 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 - **Depends on:** T05a and the plan commit that wrote this section.
 - **Effort:** 0.5 h.
 
-## T06. Smoke run on Colab (`WW_SMALL=1`) + export
+## T06. Smoke run on Colab (`WW_SMALL=1`) + export (done)
 
 - **Goal:** find what breaks on a cheap run before the long one, including the TFLite packages.
-- **Files:** none in the repo. Everything stays in the runtime and in `$WW_SAVE`.
+- **Files:** none in the repo. The run stays in `$WW_SAVE`, and the numbers below come from it. The downloaded copy is in `work/dl/smoke-2026-11-28/`, which git ignores.
 - **Steps for the runner:**
   1. Locally: `git fetch origin`, check that CI is green on `origin/main`, then `git bundle create ww.bundle origin/main` and write down `git rev-parse origin/main`. Bundle `origin/main`, not the local `main`: a local `main` can be behind. A bundle needs no token. If code reaches Colab another way, no token may end up in a log, a cell output or `.git/config`.
   2. Start a Colab GPU runtime and upload `ww.bundle`. Then run `mkdir ww && cd ww && git init -q && git fetch -q ../ww.bundle refs/remotes/origin/main && git checkout -q FETCH_HEAD && git rev-parse HEAD`. It must print the SHA from step 1. A plain `git clone ww.bundle` does not work here: the bundle has no branch.
@@ -271,13 +271,30 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
   4. Run `WW_SMALL=1 nohup bash colab/run_all.sh > run.log 2>&1 &`, then watch it with `tail -F stage.txt`.
   5. Run `pip install tflite ai-edge-litert tensorflow` and save the versions with `pip show tflite ai-edge-litert tensorflow > "$WW_SAVE/export_versions.txt"`.
   6. Run `python export_tflite.py mel`, then `head`, then `check out/check.wav --reference out/reference.json`, all into `export.log`, and copy `export.log` to `$WW_SAVE`.
+- **Run record:** Colab T4 runtime, 2026-11-28 UTC, bundle of `origin/main` at `904bf4e` (`tests.yml` is green on that SHA), `WW_SMALL=1 bash colab/run_all.sh`. It passed on the first run, so no `F-xx` task was needed.
+- **Pipeline:** `stage.txt` goes from `02:35:42 setup` to `02:51:26 ALLDONE`, about 15.7 min. `check.wav` is 70.1 s with 5 positives and 5 hard negatives, and 35.0 s of free speech in 9 pieces.
+- **Machine (`run_info.txt`):** `gpu: Tesla T4`, `cpu: Intel(R) Xeon(R) CPU @ 2.00GHz`, `avx: yes`, 12.7 GiB of RAM. Python 3.13.16, torch 2.14.1+cu130, onnxruntime 1.32.0, openwakeword 0.6.0, kokoro 0.9.4, piper-tts 1.8.0.
+- **Small mode (not the official jabuti result):**
+
+  | Measure | Value |
+  |---|---|
+  | Threshold / patience chosen on validation | 0.95 / 4 |
+  | Validation | recall 88.1% (42 positives), 0.00 FA/h in 0.27 h listening (0.32 h stream) |
+  | Test, streaming official | recall 83.3% (60 positives), 7.54 FA/h in 0.53 h listening (0.60 h stream; 3 real speech, 1 TTS sentence), fires on 1.7% of hard negatives |
+  | Best checkpoint | step 500 of 1500; `jabuti.onnx` is 856,923 bytes, `head.pt` is 858,773 bytes |
+
+- **Export:** `mel_rc=0 head_rc=0 check_rc=0` in `export_rc.txt`, and `export.log` has `disparos iguais: sim`. Maximum difference TFLite vs ONNX: mel 1.53e-05, embedding 3.43e-05; on the same random head input, tflite 1.6547e-05 vs onnx 1.6481e-05 (difference 6.66e-08). Streaming against openwakeword after 26 warm-up blocks: 1.04e-05. At 0.95 and patience 4 both sides trigger at `[36.4, 48.0, 54.72, 61.52, 65.44]` s.
+- **TFLite on Python 3.13:** it installs, so there is no BLOQUEIO. Versions: `tflite` 2.18.0, `ai-edge-litert` 2.4.1, `tensorflow` 2.21.0 (`export_versions.txt`).
+- **Deviations:** step 3 mounted no Drive folder, because that needs an interactive sign-in. `$WW_SAVE` stayed on the runtime, was packed into a `.tgz` and downloaded, and the sha256 matched on both ends. Step 6 also wrote each command's exit code to `export_rc.txt`. The `.tflite` models in `models/` (from `export_tflite.py mel`) were not copied to `$WW_SAVE`, so they went away with the runtime; `jabuti_head.tflite` and `reference.json` were copied by hand. `setup.log` warns that `openwakeword 0.6.0` wants `tflite-runtime`, and `train.log` has one PyTorch deprecation warning; neither affected the run. In small mode, steps 750 and 1000 print `val: nenhum limiar passa`.
+- **Time and cleanup:** `stage.txt` records the pipeline from `02:35:42 setup` to `02:51:26 ALLDONE`. The export files carry no timestamps of their own; `check` reads `out/report.json`, so the export ran after the eval stage that wrote it. `$WW_SAVE` kept no record of when the runtime was created or deleted, so no GPU-hour figure is reported. No token appears in `stage.txt`, `run_info.txt`, `export.log` or any other downloaded file; the only match for `TOKEN` is the HF Hub unauthenticated-request warning in the generation logs.
+- **Kept for T07:** `work/ww.bundle` (sha256 `e2412091e77d0f5c7734938cc63e187170a45c27c57a96a28eeca491faf9a0dd`), plus `work/dl/smoke-2026-11-28/` with 25 files and `work/dl/smoke.tgz` (sha256 `2d7e418ed9a96274b80ee6dd0040684456925e49bf6d726aab91a98e7bc86cd8`), checked with `sha256sum` on 2026-11-28. `work/` is git-ignored.
 - **Acceptance:**
-  - [ ] `tail -1 stage.txt` ends with `ALLDONE`.
-  - [ ] `$WW_SAVE` has `stage.txt`, `run_info.txt`, the logs, `report.json` and `check.wav`.
-  - [ ] In `run_info.txt`, the SHA equals `origin/main` from step 1, the GPU line is not `none`, and `avx: yes`.
-  - [ ] The three export commands exit 0, and `export.log` has the `disparos iguais:` line.
-  - [ ] If the TFLite packages do not install on the runtime's Python: BLOQUEIO to the orchestrator. Do not change the Python version silently.
-  - [ ] Every failure got an `F-xx` task (local test first), and the smoke ran again after the fix.
+  - [x] `tail -1 stage.txt` ends with `ALLDONE`.
+  - [x] `$WW_SAVE` has `stage.txt`, `run_info.txt`, the logs, `report.json` and `check.wav`.
+  - [x] In `run_info.txt`, the SHA equals `origin/main` from step 1, the GPU line is not `none`, and `avx: yes`.
+  - [x] The three export commands exit 0, and `export.log` has the `disparos iguais:` line.
+  - [x] If the TFLite packages do not install on the runtime's Python: BLOQUEIO to the orchestrator. Do not change the Python version silently.
+  - [x] Every failure got an `F-xx` task (local test first), and the smoke ran again after the fix. (No failure occurred, so there was no `F-xx`.)
 - **Test command:** `tail -1 stage.txt`, `ls "$WW_SAVE"`, `grep -E "^(commit|avx)" run_info.txt`
 - **Gate:** GPU
 - **Depends on:** D1, T01, T02, T03, T04, T05
