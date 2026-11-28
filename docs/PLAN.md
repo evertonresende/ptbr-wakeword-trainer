@@ -77,11 +77,13 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
 - **Options:**
   1. Keep the history as it is.
   2. Reword the message and force-push `main`. This changes every SHA after it.
+- **Decision:** option 2. The owner approved it on 2026-11-28. Only the trailing footer paragraph of the first commit is removed; its subject and the two body paragraphs above it are unchanged.
+- **How:** the root commit was written again with `git hash-object -t commit -w`, keeping its tree, author, committer and both dates, and the 19 commits after it were replayed on the new parent the same way. Every tree, subject, author, committer and date is identical to the old history (`git log --format='%T %s'` and `--format='%an|%ae|%ad|%cn|%ce|%cd'` diff clean), and the tree of the last replayed commit (`8cc9a6b`, from root `273e8f4`) is unchanged relative to `fe832d2`. No `git config` was touched. The tree of every commit is the same, so the test suite does not change.
 - **Why now:** a rewrite after T07 would break the SHA recorded in the jabuti results. So D1 comes before T06.
 - **Files:** none, or the history if option 2 is chosen.
 - **Acceptance:**
-  - [ ] The owner chose option 1 or 2, and the choice is written in the task report.
-  - [ ] If option 2: `git log origin/main --format=%B | grep -ci "committed by"` prints `0`, and every agent re-synced before pushing again.
+  - [x] The owner chose option 1 or 2, and the choice is written in the task report (option 2).
+  - [ ] If option 2: `git log origin/main --format=%B | grep -ci "committed by"` prints `0`, and every agent re-synced before pushing again. The force-push is the orchestrator's step and had not run when the rewritten history was handed back, so on the local branch the check prints `0` and on `origin/main` it still prints `1` until the push.
 - **Test command:** `git log origin/main --format=%B`
 - **Gate:** DONO. A force-push is the owner's call, never an agent's.
 - **Depends on:** —
@@ -429,7 +431,7 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 
 ## Open questions for the orchestrator
 
-1. **D1:** keep or rewrite the history with the name footer (owner).
+1. **D1 (resolved 2026-11-28):** option 2 — root message rewritten, pending orchestrator force-push.
 2. **"Revisor":** its definition was not given to the author of this plan. T12 uses the minimum checklist above; the Revisor's list replaces or extends it.
 3. **Colab access:** who runs T06–T08, and how the code gets in. The default here is a `git bundle` upload, with no token. With a token, it must never reach a log, a cell output or `.git/config`.
 4. **First-word provenance:** the command, date and machine of the numbers in RESULTS.md. The owner knows them, or they stay "not recorded".
