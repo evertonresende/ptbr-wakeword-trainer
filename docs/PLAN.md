@@ -426,10 +426,10 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 
 - **Goal:** A3 in the docs.
 - **Files:** `README.md` ("Running on a phone" and "Checking your port").
-- **Verification (2026-11-28, on top of `f8ff42b`):** every number was checked against T08's `export.log` in `work/dl/t08-dl/full-2026-11-28/`.
-  - `grep -nE "dif máx|cabeça|disparos" export.log` prints `mel: dif máx 1.5258789e-05` (:37), `embedding: dif máx 3.4332275e-05` (:38), `cabeça: tflite [0.9984748] onnx [0.9984748]` (:39), `streaming … dif máx 1.1414289474487305e-05` (:40), `disparos no limiar 0.995 + paciência 3 (depois de 26 blocos de aquecimento):` (:42) and `disparos iguais: sim` (:45).
-  - `.venv/bin/python -c "import json; r=json.load(open('report.json')); print(r['threshold_from_val'], r['patience_from_val'])"` prints `0.995 3`, which is the operating point the README names. Run from `work/dl/t08-dl/full-2026-11-28/`, because this machine has no `python` on `PATH` (`command -v python` prints nothing) and the `report.json` there is the one `check` read.
-  - `cat t08_machine.txt` prints `grep -c avx /proc/cpuinfo: 2` and `nproc: 2`.
+- **Verification (2026-11-28, on top of `a6cd9d0`):** every number was checked against T08's `export.log` in `work/dl/t08-dl/full-2026-11-28/`. Every command below runs from the repo root and gives the file's full path, because this machine has no `python` on `PATH` (`command -v python` prints nothing), `.venv/` is at the root, and a bare `export.log` resolves only inside that data directory.
+  - `grep -nE "dif máx|cabeça|disparos" work/dl/t08-dl/full-2026-11-28/export.log` prints `mel: dif máx 1.5258789e-05` (:37), `embedding: dif máx 3.4332275e-05` (:38), `cabeça: tflite [0.9984748] onnx [0.9984748]` (:39), `streaming … dif máx 1.1414289474487305e-05` (:40), `disparos no limiar 0.995 + paciência 3 (depois de 26 blocos de aquecimento):` (:42) and `disparos iguais: sim` (:45).
+  - `.venv/bin/python -c "import json; r=json.load(open('work/dl/t08-dl/full-2026-11-28/report.json')); print(r['threshold_from_val'], r['patience_from_val'])"` prints `0.995 3`, which is the operating point the README names (README:98). That `report.json` is the one `check` read.
+  - `cat work/dl/t08-dl/full-2026-11-28/t08_machine.txt` prints `grep -c avx /proc/cpuinfo: 2` and `nproc: 2`.
   - `grep -n "4e-6\|not run" README.md` prints only the `Still new and not run yet:` heading (line 59), so `4e-6` is gone and the export commands are out of that list.
   - `.venv/bin/python -m pytest -q` prints `42 passed`.
 - **What changed:** a "Measured on jabuti" block after the "Running on a phone" intro, with the command, the UTC date, the machine and the three TFLite package versions; the four export numbers and the trigger line; the `4e-6` sentence removed from "Checking your port"; and `export_tflite.py head` and `check` dropped from the "not run yet" list.
