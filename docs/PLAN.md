@@ -59,7 +59,7 @@ T04 ─> T14 run-record hygiene ─> T11
 | T05 | Check audio, and `check` compares triggers | none | T04 | 2–3 h |
 | T06 | Smoke run on Colab (`WW_SMALL=1`) + export | GPU | D1, T01–T05 | 1 h of work; run took ~15.7 min |
 | T07 | Full jabuti run on Colab | GPU | T06 | 1 h of work; run took 3h42m53s |
-| T08 | TFLite export and check on the jabuti model | GPU | T05, T07 | 1 h |
+| T08 | TFLite export and check on the jabuti model | GPU | T05, T07 | 1 h of work; export took 64 s |
 | T09 | "jabuti" section in RESULTS.md | none | T07 | 1 h |
 | T10 | Export numbers in the README | none | T08 | 1 h |
 | T11 | Claims audit of README, RESULTS, THIRD_PARTY | none | T09, T10, T14 | 2 h |
@@ -350,7 +350,7 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 - **Gate:** GPU
 - **Depends on:** T06
 
-## T08. TFLite export and check on the jabuti model
+## T08. TFLite export and check on the jabuti model (done)
 
 - **Goal:** A3 on the real model.
 - **Files:** none in the repo. `export.log` and the TFLite files stay in `$WW_SAVE`; T10 quotes the numbers.
@@ -359,13 +359,31 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
   2. Install the packages with the versions recorded in T06.
   3. Run `mel`, `head`, and `check out/check.wav --reference out/reference.json` into `export.log`. Copy `export.log` and `export_versions.txt` to `$WW_SAVE`. Also copy `models/melspectrogram_1760.tflite`, `models/embedding_model.tflite`, `out/jabuti_head.tflite` and `out/reference.json`: `run_all.sh` saves at `ALLDONE`, and these commands run by hand after that, so `save()` never sees them (T06 lost the two `.tflite` models this way).
   4. On the same runtime, save the output of `grep -c avx /proc/cpuinfo` and of `nproc` into `$WW_SAVE`, next to `export.log`. They describe the runtime where T08 ran. Only if that is T07's runtime is the `nproc` also T07's; T07's `run_info.txt` has no `nproc` (T14 adds it for later runs).
+- **Run record:** Colab Tesla T4 runtime (`export.log:6`), 2026-11-28 UTC (the TensorFlow log on `export.log:3` carries epoch `1795848853`, i.e. `2026-11-28T06:54:13Z`, and `t08.out`'s `ls` shows `Nov 28`). The checkpoint is the T07 bundle `work/ww.bundle` (sha256 `e2412091…a0dd`, the same value as T06 and T07), so `t08.out:3` prints `904bf4e96a6c2493863b5d2c447db76201ecf9eb`, the run SHA. `ww.py` and `export_tflite.py` are identical between `904bf4e` and `aa884d8` (only docs, `run_all.sh` and a test changed there), and `git diff 904bf4e HEAD -- ww.py export_tflite.py` is empty, so the later docs commits did not touch them either. No downloaded file records whether this was T07's runtime or a new one; the files show what a fresh runtime does: a bundle and `full.tgz` were uploaded (`t08.out:1-2`), `colab/setup.sh` ran (`setup_rc=0`, `t08.out:16`), and `out/` and `models/` were restored from `full.tgz` (`t08.out:2`, sha256 `b22527ad…f6d7`, the T07 value). T08 step 1 allows a new CPU runtime with AVX and the T07 bundle, so this is within the task. `t08.stage`'s first timestamp is `06:53:27`, after T07's `06:41:01 ALLDONE`. It passed on the first run, so no `F-xx` task was needed.
+- **Machine (`t08_machine.txt`, saved next to `export.log`):** `grep -c avx /proc/cpuinfo: 2` and `nproc: 2`. These describe the runtime where T08 ran. Python is 3.13 (`export_versions.txt:8` shows `/usr/local/lib/python3.13/dist-packages`); no T08 file records the patch version — the `3.13.16` in `run_info.txt` is T07's record, restored from `full.tgz`. Whether this is a different runtime from T07's cannot be settled from the files, so the `nproc` is T08's only.
+- **Numbers (`export.log`):**
+
+  | Measure | Value |
+  |---|---|
+  | mel, maximum difference | `1.5258789e-05` (`export.log:37`) |
+  | embedding, maximum difference | `3.4332275e-05` (`export.log:38`) |
+  | head on a fixed random input, raw score | tflite `0.9984748`, onnx `0.9984748` (`export.log:39`) |
+  | streaming after 26 warm-up blocks, maximum difference | `1.1414289474487305e-05` (`export.log:40`) |
+  | blocks with score ≥ 0.95 | the same list on both sides, 28 entries each (`export.log:41`) |
+  | triggers at 0.995 and patience 3 | tflite `[53.76, 60.72, 64.16, 67.52]`, official `[53.76, 60.72, 64.16, 67.52]` (`export.log:43-44`) |
+
+  The mel, embedding and streaming rows are maximum absolute differences between TFLite and ONNX on the same input. The head row is **not** a difference: `export.log:39` prints the raw output score of each model on one fixed random input (`np.random.default_rng(1)`, `export_tflite.py:290`), so the two numbers are the scores themselves. The threshold and patience come from `report.json` (`threshold_from_val` 0.995, `patience_from_val` 3), which `check` reads (`export_tflite.py:302`); `val_pick.json` says the same. `export.log:45` has `disparos iguais: sim`. The 28 is not printed by the log: `export.log:41` prints the two index lists, and 28 is the number of entries counted from them.
+- **TFLite packages (`export_versions.txt`):** `tflite` 2.18.0, `ai-edge-litert` 2.4.1, `tensorflow` 2.21.0, the same versions as T06. They installed on Python 3.13 (`export_versions.txt:8`), so there is no BLOQUEIO.
+- **Stage times (`t08.stage`):** `start` 06:53:27, `setup` 06:53:27, `pip` 06:54:05, `mel` 06:54:10, `head` 06:54:12, `check` 06:54:25, `DONE` 06:54:31, 64 s end to end. No downloaded file records when the runtime was created or deleted, so no GPU-hour figure is reported (same rule as T06 and T07).
+- **Deviations:** no downloaded file records whether T08 used T07's runtime or a new one. The files show the fresh-runtime path: a bundle and `full.tgz` were uploaded (`t08.out:1-2`), `colab/setup.sh` ran (`setup_rc=0`, `t08.out:16`), and `out/` and `models/` were restored from `full.tgz` (`t08.out:2`, sha256 `b22527ad…f6d7`, the T07 value). `$WW_SAVE` was `/content/save/full-2026-11-28` (`t08.out:19`), on the runtime; no file records a Drive mount (T06 ran without one). The runner's script also wrote each command's exit code to `export_rc.txt`. `t08_setup.log` has the same openwakeword 0.6.0 / `tflite-runtime` warning as before; it did not affect the run. The runner reports that the files moved through the contents API with the runtime token in an HTTP header; no downloaded file contains it (a search of `work/dl/t08-dl/full-2026-11-28/` finds no `ya29.`, `Bearer`, `Authorization:`, GitHub token or `hf_` token, and the only `TOKEN` matches are the three HF Hub unauthenticated-request warnings in `gen0.log`–`gen2.log`).
+- **Kept for T10:** `work/dl/t08-dl/full-2026-11-28/` (30 files: T07's 19 plus `melspectrogram_1760.tflite`, `embedding_model.tflite`, `jabuti_head.tflite`, `reference.json`, `export.log`, `export_versions.txt`, `export_rc.txt`, `t08_machine.txt`, `t08.out`, `t08.stage` and `t08_setup.log`) and `work/dl/t08.tgz` (sha256 `c49280a8a9d64f38f3ee99cc73dc209de54501287deab1dd1026a43fc18bf166`), checked with `sha256sum` on 2026-11-28; the runner reports the same value on the runtime, but no downloaded file proves that. The four export artifacts hash to `melspectrogram_1760.tflite` `e209d77c…2aee`, `embedding_model.tflite` `c0aea21e…59d8`, `jabuti_head.tflite` `905d5133…637e` and `reference.json` `8f9351d8…8d07`; `reference.json` holds 862 scores, one per block of `check.wav` (`frame` 1280, `warmup` 26). `work/` is git-ignored.
 - **Acceptance:**
-  - [ ] The three commands exit 0.
-  - [ ] `out/jabuti_head.tflite` exists.
-  - [ ] `$WW_SAVE` has `melspectrogram_1760.tflite`, `embedding_model.tflite`, `jabuti_head.tflite` and `reference.json`.
-  - [ ] `export.log` has the maximum difference lines (mel, embedding, head, streaming after warm-up) and the `disparos iguais:` line.
-  - [ ] The CPU has AVX: `grep -c avx /proc/cpuinfo` is > 0, and the output is saved next to `export.log`, with the output of `nproc`.
-  - [ ] The result is recorded as it is, even if the triggers differ. In that case, add an `F-xx` task and rerun only T08.
+  - [x] The three commands exit 0: `export_rc.txt` has `mel_rc=0 head_rc=0 check_rc=0`.
+  - [x] `out/jabuti_head.tflite` exists (861,880 bytes, `t08.out:61`).
+  - [x] `$WW_SAVE` has `melspectrogram_1760.tflite`, `embedding_model.tflite`, `jabuti_head.tflite` and `reference.json` (`t08.out:19-48`).
+  - [x] `export.log` has the maximum difference lines (mel, embedding, streaming after warm-up) and the `disparos iguais:` line. The head line is the raw-score line described above, not a difference, and is reported that way.
+  - [x] The CPU has AVX: `grep -c avx /proc/cpuinfo` is `2` (> 0), saved in `t08_machine.txt` next to `export.log`, with `nproc: 2`.
+  - [x] The result is recorded as it is, even if the triggers differ. In that case, add an `F-xx` task and rerun only T08. (The triggers match, so there was no `F-xx`.)
 - **Test command:** `grep -E "dif máx|disparos iguais" export.log`
 - **Gate:** GPU
 - **Depends on:** T05, T07
