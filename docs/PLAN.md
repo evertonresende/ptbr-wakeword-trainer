@@ -580,7 +580,7 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
   - [ ] A1: `.venv/bin/python -m pytest -q` is green, and `gh run list --workflow tests.yml --branch main -L 1 --json headSha,conclusion` shows `success` for `git rev-parse origin/main`.
   - [ ] A2: `tail -1 results/jabuti/stage.txt` ends with `ALLDONE`, and `grep -n "^## jabuti" RESULTS.md` finds the section.
   - [ ] A3: the README has the jabuti export numbers and the trigger answer (T10).
-  - [ ] A4: T11's report is done, and nothing changed in README/RESULTS after it, except T12 fixes and T15's licence lines (`README.md:137`, `RESULTS.md:91`). T12 fixed nothing, and `36d2cdd` is the last commit before T15 that touches either file, so `git diff -U0 36d2cdd HEAD -- README.md RESULTS.md | grep -o '^@@ [^@]*@@'` prints only `@@ -137 +137 @@` and `@@ -91 +91 @@`.
+  - [ ] A4: T11's report is done, and nothing changed in README/RESULTS after it, except T12 fixes and T15's licence lines (`README.md:137`, `RESULTS.md:91`). T12 fixed nothing, and `36d2cdd` is the last commit before T15 that touches either file, so `git diff -U0 36d2cdd HEAD -- README.md RESULTS.md | grep -o '^@@ [^@]*@@'` prints only `@@ -137 +137 @@` and `@@ -91 +91 @@`. These two lines state the owner's licence decision of 2026-11-28 (T15, answers 1 and 2), not something that ran and not an upstream licence, so T11's claims audit does not cover them, and A4 does not ask for a run behind them. `sed -n 137p README.md | grep -c "the owner's decision (2026-11-28), not an upstream licence"` and the same `grep` on `sed -n 91p RESULTS.md` print `1` each.
   - [ ] A5: T12's report is all zeros, T16's rerun of checks 1–4 on `origin/main` finds nothing outside the allowed cases, and the reviewer ran check 5 again on the commits after `36d2cdd`.
 - **Test command:** the commands above.
 - **Who runs it:** T16, as its last step.
@@ -613,8 +613,10 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 ## T15. Licence of the openWakeWord base models
 
 - **Goal:** THIRD_PARTY.md says, in three labelled parts, what the upstream sources say about `melspectrogram` and `embedding_model`, what they do not say, and what the owner decided. README and RESULTS point to it.
-- **Owner's answer (2026-11-28):** question 2 (a verdict on this licence), answered "pode usar comercialmente".
-- **BLOQUEIO (planner, 2026-11-28), only for `embedding_model`** (`.onnx` and `.tflite`): the upstream README's "License" section says "All of the included pre-trained models are licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International license". `embedding_model` is a pre-trained model shipped in the same release (the README: it "gains its strong performance from extensive pre-training"), and no upstream source gives it a licence of its own. So T15 does not write that `embedding_model` may be used commercially: it stays ⚠️ until the owner answers open question 6. `melspectrogram` is a fixed-parameter transform, not a pre-trained model at face value, so the owner's decision applies to it.
+- **Owner's answers (2026-11-28):**
+  1. Question 2 (a verdict on this licence): "pode usar comercialmente".
+  2. Open question 6, for `embedding_model`: "embedding ok". Before asking, the orchestrator showed the owner the "License" sentence of source 1 below (upstream `README.md:278`), said that this licence does not allow commercial use, and said that the text would record a decision of the owner on 2026-11-28, not an upstream licence. The question was: "o `embedding_model` do openWakeWord pode mesmo ter uso comercial?"
+- **BLOQUEIO (planner, 2026-11-28), only for `embedding_model`** (`.onnx` and `.tflite`), **resolved by answer 2:** the upstream README's "License" section says "All of the included pre-trained models are licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International license". `embedding_model` is a pre-trained model shipped in the same release (the README: it "gains its strong performance from extensive pre-training"), and no upstream source gives it a licence of its own. So answer 1 was first recorded only for `melspectrogram`, which is a fixed-parameter transform, not a pre-trained model at face value. Answer 2 was given with that sentence in view, so T15 now records commercial use for both files. For both, it is the owner's decision, not an upstream licence: the "What the sources say" and "What the sources do not say" parts are the same as before answer 2.
 - **Sources** (read on 2026-11-28; upstream `main` at `368c03716d1e92591906a84949bc477f3a834455`):
   1. `README.md`, "License" (line 278): the sentence above, and "All of the code in this repository is licensed under the **Apache 2.0** license."
   2. `README.md`, "Model Architecture" (lines 154 and 156): "an ONNX implementation of Torch's melspectrogram function with fixed parameters is used"; the embedding model "is provided by Google as a TFHub module under an Apache-2.0 license. For openWakeWord, this model was manually re-implemented"; it "gains its strong performance from extensive pre-training on large amounts of data".
@@ -625,7 +627,7 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
   7. Issues #313, #338, #346, #348 and #357 ask this exact question. All five are open, with 0 comments from the owner, a member or a collaborator.
 - **Text to paste, word for word** (without the two-space indent of this list). `THIRD_PARTY.md` line 8 is replaced by this one line. It stays one line, so the `THIRD_PARTY.md` line numbers that T11 cites stay valid:
   ```markdown
-  | `melspectrogram` + `embedding_model` (release v0.5.1: the `.onnx` files that `ww.py data` downloads and the `.tflite` files that `export_tflite.py mel` downloads) | shared base that ships with your head | none per file upstream: see [openWakeWord base models](#openwakeword-base-models) | `melspectrogram`: ✅ by the owner's decision (2026-11-28), not by an upstream licence; `embedding_model`: ⚠️ **unclear, waiting for the owner's confirmation** | github.com/dscripka/openWakeWord/releases/tag/v0.5.1 |
+  | `melspectrogram` + `embedding_model` (release v0.5.1: the `.onnx` files that `ww.py data` downloads and the `.tflite` files that `export_tflite.py mel` downloads) | shared base that ships with your head | none per file upstream; the upstream README puts all of its included pre-trained models under CC BY-NC-SA 4.0 (non-commercial): see [openWakeWord base models](#openwakeword-base-models) | ✅ **by the owner's decision (2026-11-28), not an upstream licence** | github.com/dscripka/openWakeWord/releases/tag/v0.5.1 |
   ```
   This section goes at the end of `THIRD_PARTY.md`, after line 22 and one blank line:
   ```markdown
@@ -650,23 +652,23 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
   **What the owner decided (2026-11-28)**
 
   - `melspectrogram` may be used commercially. The README describes it as a fixed-parameter transform, not as a trained model. This is the owner's decision, not an upstream licence.
-  - `embedding_model`: not recorded yet. It is a pre-trained model, and the licence sentence above can be read to include it, so the owner's answer is recorded for this file only after the owner confirms it with that sentence in view. Until then it stays ⚠️.
+  - `embedding_model` may be used commercially. The owner was shown the "License" sentence above, was told that CC BY-NC-SA 4.0 does not allow commercial use, and answered "embedding ok". This is the owner's decision, not an upstream licence, and it does not change what the sources say.
   - Check again if upstream answers one of those issues or changes its README.
   ```
   `README.md` line 137 is replaced by:
   ```markdown
-  - ⚠️ openWakeWord base models: the owner decided on 2026-11-28 that `melspectrogram` may be used commercially; `embedding_model` waits for the owner's confirmation. Sources and decision: [THIRD_PARTY.md](THIRD_PARTY.md#openwakeword-base-models).
+  - ⚠️ openWakeWord base models: commercial use of `melspectrogram` and `embedding_model` is the owner's decision (2026-11-28), not an upstream licence; the upstream README puts all of its included pre-trained models under CC BY-NC-SA 4.0 (non-commercial). Sources and decision: [THIRD_PARTY.md](THIRD_PARTY.md#openwakeword-base-models).
   ```
   `RESULTS.md` line 91 is replaced by:
   ```markdown
-  3. **Base model licence.** The openWakeWord `embedding_model` is still ⚠️ (waiting for the owner's confirmation); `melspectrogram` was decided on 2026-11-28. See [THIRD_PARTY.md](THIRD_PARTY.md#openwakeword-base-models).
+  3. **Base model licence.** Commercial use of the openWakeWord `melspectrogram` and `embedding_model` is the owner's decision (2026-11-28), not an upstream licence. Next: check again if upstream changes its licence text. See [THIRD_PARTY.md](THIRD_PARTY.md#openwakeword-base-models).
   ```
 - **Files:** `THIRD_PARTY.md`, `README.md`, `RESULTS.md`, and this plan (ticking the boxes, in a separate `docs(plan)` commit).
 - **Acceptance** (`B` is the commit T15 starts from: `B=$(git rev-parse HEAD)` before the first edit):
   - [ ] The upstream state has not changed: the source check below prints `1` six times, then `1`, `Apache 2.0`, `404`, and `open 0` five times. If any line differs, stop and return BLOQUEIO with the new upstream text.
   - [ ] `THIRD_PARTY.md` line 8 and the new section are the text above, word for word, and nothing else changed: `git diff -U0 $B -- THIRD_PARTY.md | grep -o '^@@ [^@]*@@'` prints only `@@ -8 +8 @@` and `@@ -22,0 +23,24 @@` (the planner pasted the text into a scratch copy and got these two lines).
   - [ ] `README.md:137` and `RESULTS.md:91` are the lines above, word for word, and nothing else changed: `git diff -U0 $B -- README.md RESULTS.md | grep -o '^@@ [^@]*@@'` prints only `@@ -137 +137 @@` and `@@ -91 +91 @@`.
-  - [ ] No text says that `embedding_model` may be used commercially or is under Apache 2.0. `sed -n 8p THIRD_PARTY.md | grep -o '✅' | wc -l` prints `1` (the `melspectrogram` one), and the reviewer reads every hit of `grep -n 'embedding_model' THIRD_PARTY.md README.md RESULTS.md`.
+  - [ ] Every commercial-use statement for the two files says it is the owner's decision, and no text says that upstream licenses either file for commercial use or that `embedding_model` is under Apache 2.0. `sed -n 8p THIRD_PARTY.md | grep -o '✅' | wc -l` prints `1` (one ✅ for both files, by the owner's decision) and `sed -n 8p THIRD_PARTY.md | grep -c '⚠️'` prints `0`. `for f in THIRD_PARTY.md README.md RESULTS.md; do grep -c "not an upstream licence" $f; done` prints `3`, `1`, `1`. The old wording is gone: `for f in THIRD_PARTY.md README.md RESULTS.md; do grep -ciE 'unclear|before shipping|waiting for the owner' $f; done` prints `0` three times. The reviewer reads every hit of `grep -n 'embedding_model' THIRD_PARTY.md README.md RESULTS.md`.
   - [ ] No GitHub login, issue author or product named in an issue enters the repo or a commit message: `git diff $B | grep -nE '^\+.*@[A-Za-z0-9]'` and `git log $B..HEAD --format=%B | grep -cE '@[A-Za-z0-9]'` print nothing and `0`.
   - [ ] `.venv/bin/python -m pytest -q` exits 0 before each commit. Commit messages are in English, with no trailer (`git log $B..HEAD --format='%(trailers)' | grep -c .` prints `0`).
 - **Test command** (the source check):
@@ -690,7 +692,8 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
   ```
   The planner ran it on 2026-11-28 on the local development VM with `ref=368c03716d1e92591906a84949bc477f3a834455`, and it printed the expected lines. It was not run with `ref=main` after that day.
 - **Not in scope:**
-  - writing that `embedding_model` may be used commercially (BLOQUEIO, open question 6);
+  - writing that upstream licenses either file for commercial use: both are ✅ only by the owner's decision (answers 1 and 2);
+  - changing `THIRD_PARTY.md` line 3 ("Only sources that allow commercial use go into training."): that is the orchestrator's call, and changing it breaks the two-hunk check above;
   - opening or commenting on upstream issues, or contacting anyone;
   - code, tests, downloads, and the other THIRD_PARTY rows.
 - **Gate:** none
@@ -764,4 +767,4 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 3. **Colab access:** who runs T06–T08, and how the code gets in. The default here is a `git bundle` upload, with no token. With a token, it must never reach a log, a cell output or `.git/config`.
 4. **First-word provenance (resolved 2026-11-28):** the numbers in RESULTS.md stay "machine not recorded". T11 adds no command or date that is not already in the file.
 5. **Private term list for T12 (resolved 2026-11-28):** the orchestrator already has it and gives it only to the reviewer, who runs check 5. It never goes into the repo, and T12 does not wait for the owner.
-6. **`embedding_model` licence (BLOQUEIO, 2026-11-28):** the owner answered "pode usar comercialmente". But the upstream README (`README.md:278` at `368c037`) says "All of the included pre-trained models are licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International license", `embedding_model` is a pre-trained model, and no upstream source gives it a licence of its own. The orchestrator takes this quote to the owner. Until then, T15 keeps `embedding_model` at ⚠️ and writes the commercial-use decision only for `melspectrogram`.
+6. **`embedding_model` licence (resolved 2026-11-28):** the orchestrator showed the owner the upstream sentence (`README.md:278` at `368c037`: "All of the included pre-trained models are licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International license..."), said that this licence does not allow commercial use, and said that the text would record a decision of the owner, not an upstream licence. Then it asked: "o `embedding_model` do openWakeWord pode mesmo ter uso comercial?" The owner answered "embedding ok". T15 records commercial use of `embedding_model` as the owner's decision, next to the upstream quotes, which stay as they are.
