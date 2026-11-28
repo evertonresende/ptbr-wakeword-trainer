@@ -446,7 +446,7 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 - **Gate:** none. The push before it is the orchestrator's call.
 - **Depends on:** all tasks
 
-## T14. Run-record hygiene
+## T14. Run-record hygiene (done)
 
 - **Goal:** the run record of a future run never shows data from an older run, and it records the core count.
 - **Why:**
@@ -458,11 +458,11 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
   - Run `rm -f run_info.txt` before `st setup`.
   - Add the line `info "nproc: …"`, guarded so it cannot fail. With `set -e` and `trap on_err ERR`, any line that exits non-zero turns the run into `FAILED`.
 - **Acceptance:**
-  - [ ] Red first: write an old `run_info.txt` with `commit: OLD`, make the setup stub fail, and set `WW_SAVE`. Then the exit code is not 0, `stage.txt` has `FAILED`, and no file in `$WW_SAVE` contains `OLD`. This test fails before changing `colab/run_all.sh` and passes after the fix.
-  - [ ] `run_info.txt` has `nproc: <integer>`. With a failing `nproc` stub first on `PATH`, it has `nproc: unknown` and the run still ends in `ALLDONE`.
-  - [ ] Every test that asserts `gpu: none` installs its own failing `nvidia-smi` stub (for example, by default in `montar()`).
-  - [ ] The README `run_info.txt` bullet lists `nproc`.
-  - [ ] `bash -n colab/run_all.sh` and `.venv/bin/python -m pytest -q` are green, and CI is green after the push.
+  - [x] Red first: write an old `run_info.txt` with `commit: OLD`, make the setup stub fail, and set `WW_SAVE`. Then the exit code is not 0, `stage.txt` has `FAILED`, and no file in `$WW_SAVE` contains `OLD`. This test fails before changing `colab/run_all.sh` and passes after the fix.
+  - [x] `run_info.txt` has `nproc: <integer>`. With a failing `nproc` stub first on `PATH`, it has `nproc: unknown` and the run still ends in `ALLDONE`.
+  - [x] Every test that asserts `gpu: none` installs its own failing `nvidia-smi` stub (for example, by default in `montar()`).
+  - [x] The README `run_info.txt` bullet lists `nproc`.
+  - [x] `bash -n colab/run_all.sh` and `.venv/bin/python -m pytest -q` are green, and CI is green after the push. (Locally 42 passed; CI run `46103854986` for `4b08a5c` concluded `success`.)
 - **Not in scope:** resetting `stage.txt` or old `*.log` files at start, `ww.py`, the `save()` list, the running T07.
 - **Risk:** if T07 fails and a fix (`F-xx`) needs a new bundle after T14 lands, that bundle has `run_all.sh` changes the smoke run never saw. A rerun with no code fix keeps using the T06 bundle (`work/ww.bundle`, `904bf4e`).
 - **Test command:** `bash -n colab/run_all.sh && .venv/bin/python -m pytest -q tests/test_run_all.py`
