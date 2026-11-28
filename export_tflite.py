@@ -118,8 +118,9 @@ def build_sample(x, events):
 
     # Aquecimento primeiro: fala livre antes de qualquer evento, até passar dos `WARM` blocos
     # (vãos curtos podem precisar de mais de um). Reordenar é seguro: os trechos livres não
-    # cobrem evento nenhum, e no wav eles viram um bloco contínuo de fala livre. O resto de um
-    # vão consumido pela metade fica para o corpo.
+    # cobrem evento nenhum, e no wav eles viram um bloco contínuo de fala livre. Cada passo tira
+    # ao menos 1 s (o resto de um vão consumido pela metade fica para o corpo); se o vão inteiro
+    # é o que sobra e o resto seria < 1 s, ele vai inteiro.
     spans = []
     for a, b in speech:
         i, j = int(round(a * sr)), int(round(b * sr))
@@ -128,7 +129,9 @@ def build_sample(x, events):
     budget, warm, free_n, li = room, [], 0, 0
     while li < len(spans) and free_n < warm_n:
         i, j = spans[li]
-        take = min(j - i, warm_n - free_n, budget)
+        take = min(j - i, max(warm_n - free_n, one_n), budget)
+        if 0 < j - i - take < one_n and j - i <= budget:
+            take = j - i  # o vão inteiro: um resto < 1 s seria descartado pelo corpo
         if take < one_n:
             break
         warm.append((i, i + take))
@@ -139,16 +142,22 @@ def build_sample(x, events):
         else:
             li += 1
 
-    # Mais fala livre: vãos inteiros até o alvo do `plan_sample`, respeitando o teto. O que passa
-    # do alvo ou do espaço é truncado (>= 1 s), em vez de pular o vão inteiro como antes.
+    # Mais fala livre: vãos até o alvo do `plan_sample` ou até o que o teto de 3 min deixa
+    # (`target`), o que for menor. Trechos valem >= 1 s, exceto o último quando o piso de 30 s
+    # só fecha com um resto menor: aí ele entra do mesmo jeito, em vez de abortar por 0,5 s.
     target_n = int(SAMPLE_SPEECH * sr)
+    target = min(target_n, room)  # >= min_n, porque `room >= min_n` foi checado acima
     body = []
     for i, j in spans[li:]:
-        if free_n >= target_n:
+        if free_n >= target:
             break
-        take = min(j - i, target_n - free_n, budget)
+        take = min(j - i, target - free_n, budget)
         if take < one_n:
-            continue
+            if free_n >= min_n:
+                continue  # o piso já está fechado; pula o resto curto deste vão
+            take = min(j - i, min_n - free_n, budget)  # abaixo do piso: fecha, mesmo com < 1 s
+            if take <= 0:
+                continue
         body.append((i, i + take))
         free_n += take
         budget -= take
