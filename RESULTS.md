@@ -2,7 +2,7 @@
 
 The first word trained with this pipeline was a 3-syllable Brazilian Portuguese word. The word itself is not published; the numbers and the lessons are.
 
-**Verdict: below the target.** The target was ≥80% detection with ≤1 false alarm per hour. The best balanced model (round 1) reached **70.5% at 0.38 false alarms/h**. All numbers come from **synthetic voices only**: no real people were tested yet.
+**Verdict: below the target.** The target was ≥80% detection with ≤1 false alarm per hour. The best balanced model (round 1) reached **70.5% at 0.38 false alarms/h**. All numbers come from **synthetic voices only** (machine not recorded): no real people were tested yet.
 
 ## Official test
 
