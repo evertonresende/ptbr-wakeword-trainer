@@ -17,6 +17,6 @@ Only sources that allow commercial use go into training. Checked in November 202
 | LibriSpeech dev-clean (English) | real speech (negatives), training only, optional | CC BY 4.0 (attribution) | ✅ | openslr.org/12 |
 | Piper / espeak-ng (programs) | only generate training audio | GPL-3.0 | ✅ (tool; not shipped) | — |
 
-Datasets, voices and models are downloaded by `ww.py data`; none of them are stored in this repo.
+Datasets, voices and models are downloaded by `ww.py` (`data` and `gen`) and `export_tflite.py mel`; none of them are stored in this repo.
 
 Recordings of real people stay on your machine, outside the repo, and are only used for measuring.

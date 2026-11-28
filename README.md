@@ -51,14 +51,14 @@ tail -F stage.txt   # "FAILED" here means: read the *.log of that step
   - `out/report.json` (all the curves);
   - `out/report.json` → `threshold_from_val` and `patience_from_val` (the operating point, chosen on validation; `ww.py real` uses it).
 
-**What to expect:**
-- **Disk:** the `jabuti` run used 6.1 GB of `data`, 181 MB of `voices`, 2.4 MB of `models`, 4.2 GB of `work` and 3.9 MB of `out` (`du` in `run_info.txt`, 2026-11-28 UTC on a Colab T4).
-- **Speed:** on that T4, `gen` produced 15,543 clips in 29m31s (`gen0.log`–`gen2.log` count them; `stage.txt` has the times, same run) and `train` ran 20,000 steps in 12m42s (`stage.txt`).
-- **Memory:** feature extraction splits real speech across one ONNX process per core, at most 6 (`WORKERS` in `ww.py`, one thread each), and embeds the rest in a single process that uses every core (`ncpu=os.cpu_count()`), so RAM use grows with the core count. Use a machine with plenty of RAM.
+**What to expect** (one run: `bash colab/run_all.sh` on `jabuti`, 2026-11-28 UTC, Colab T4; command, date and machine are in `results/jabuti/run_info.txt`):
+- **Disk:** 6.1G of `data`, 181M of `voices`, 2.4M of `models`, 4.2G of `work` and 3.9M of `out` (the literal `du -sh` output appended to `results/jabuti/run_info.txt`).
+- **Speed:** `gen` produced 15,543 clips in 29m31s, and `train` took 12m42s for the whole stage. The times are the stage starts in `results/jabuti/stage.txt`; the clip count is summed from the run's `gen0.log`–`gen2.log`, which stay outside git. Inside those 12m42s, building the 3.71 h validation stream took 11m02s and the 20,000 steps plus validation and the ONNX export took 1m31s (timestamps in the run's `train.log`, also outside git).
+- **Memory:** feature extraction runs real speech and the common sentences through up to `WORKERS` ONNX processes (`min(os.cpu_count(), 6)` in `ww.py`, one thread each), and embeds `noise`, `pos` and `neg` with `AudioFeatures.embed_clips(..., ncpu=os.cpu_count())`, so RAM use grows with the core count. Use a machine with plenty of RAM.
 
-⚠️ **What has and has not run.** The steps ran on the first word (see [RESULTS.md](RESULTS.md)). The `jabuti` example ran through `colab/run_all.sh` from start to end, and `export_tflite.py head` and `check` ran on that model right after. Still not run:
+⚠️ **What has and has not run.** The steps ran on the first word (see [RESULTS.md](RESULTS.md)). The `jabuti` example ran through `colab/run_all.sh` from start to end, and `export_tflite.py mel`, `head` and `check` ran on that model right after. Still not run:
 - real people, measured with `python ww.py real`;
-- the leave-one-voice-out script (not included in this repo);
+- the leave-one-voice-out script on the `jabuti` model (script not included in this repo);
 - `diag.py` on the `jabuti` model.
 
 Report what breaks.

@@ -441,19 +441,90 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 - **Gate:** none
 - **Depends on:** T08
 
-## T11. Claims audit of README, RESULTS, THIRD_PARTY
+## T11. Claims audit of README, RESULTS, THIRD_PARTY (done)
 
 - **Goal:** the docs claim nothing that did not run (A4).
 - **Files:** `README.md`, `RESULTS.md`, `THIRD_PARTY.md`.
+- **Verification (2026-11-28, on top of `7b4ba2c`):**
+  - `grep -n "not run" README.md` prints only the heading at line 59; the three items under it are real people with `ww.py real`, the leave-one-voice-out script on `jabuti` and `diag.py` on `jabuti`.
+  - `grep -nE "GB|MB" README.md` prints nothing: the disk line now uses the literal `du -sh` units (`6.1G`, `181M`, …).
+  - The numbers below were each checked against their file. `work/dl/t08-dl/full-2026-11-28/export.log` was read directly: `mel: dif máx 1.5258789e-05` (:37), `embedding: dif máx 3.4332275e-05` (:38), `cabeça: tflite [0.9984748] onnx [0.9984748]` (:39), `streaming … dif máx 1.1414289474487305e-05` (:40), `tflite [53.76, 60.72, 64.16, 67.52]` / `oficial` (the same) (:43-44), `disparos iguais: sim` (:45).
+  - `bash colab/run_all.sh`'s clip count sums to 15,543: `grep -hoE '(train|val|test) (pos|neg|sent): [0-9]+ falas' gen0.log gen1.log gen2.log | awk '{s+=$3} END {print s}'`.
+  - `.venv/bin/python -m pytest -q` prints `42 passed`.
+- **Verification (review round 2, 2026-11-28, on top of `f0eccec`):** each new row was checked by opening the file it cites.
+  - `python3 -c "import json; r=json.load(open('results/jabuti/report.json')); print(r['test_streaming_official']['recall'])"` prints `0.8416666666666667` → `0.84167` at 5 dp (not `0.84166`).
+  - `results/jabuti/report.json` `val_at_pick` holds `threshold 0.995`, `patience 3`, `recall` `0.93532`, `fa_per_h` `0.30914`, `listen_h` `3.23479`; it holds neither `84.2%` nor `1.41`, so `RESULTS:20` was removed from the `84.2%` row.
+  - `1 - 7.826679866319439/8.493476041666666` = `0.0785…`, i.e. the `~8%` at `RESULTS.md:47`.
+  - `ww.py:32,34` = `SR = 16000`, `FRAME = 1280`; `ww.py:334-335` = `uniform(0.92, 1.08)`; `ww.py:342,449` = `end_jitter=0.3` default and `WW_END_JITTER`; `ww.py:450` = `placed("pos", 4, …)`; `ww.py:669,686` = `PATIENCES = (1, 2, 3, 4)` and the `(0.99, max(PATIENCES))` fallback.
+  - `ww.KOKORO["train"]` has 39 entries, 31 without a comma and 8 mixes; `ww.PIPER` has `faber` and `cadu` as train voices. `ww.URLS` keys are `voices, base, fleurs, mls, libri`, and `export_tflite.py:329` reuses `URLS["base"]`.
+  - `export_tflite.py:30` = `WARM = 26`; `:28-29` = `FRAME + EXTRA`, `EXTRA = 480`; `:207,214` = the `[1, 1]` → `[1, n]` patch; `:258-264` = the streaming windows and `m / 10 + 2`; `:303` = the `0.95` print; `:33-37` = the `sample` constants.
+  - No first-word run record exists: `grep -rIl "76\.1\|0\.52\|7\.83" work/dl/ docs/ README.md RESULTS.md` prints only `docs/PLAN.md` and `RESULTS.md` (the two documents that make the claims); nothing under `work/dl/` matches, and `work/` holds only `dl/` and `ww.bundle`.
+- **Every number, with its source:**
+
+| Number | Where | Source |
+|---|---|---|
+| 84.2%, 600 utterances, 1.41 FA/h | README:7, RESULTS:18 | `results/jabuti/report.json` → `test_streaming_official` (`recall` 0.84167, `n_pos` 600, `fa_per_h` 1.40545); `work/dl/full-2026-11-28/eval.log:74` |
+| 5 unseen test voices | README:7, RESULTS:34 | `ww.py:55,66`: 4 `KOKORO.test` voices + `PIPER.jeff` |
+| 80 ms per block, 1280 samples at 16 kHz | README:5,106, RESULTS:36 | `ww.py:32,34` (`SR = 16000`, `FRAME = 1280`) |
+| ≥80% and ≤1 FA/h (target) | README:7, RESULTS:22 | the target stated in the plan and in `RESULTS.md`'s verdict line |
+| 70.5%, 0.38 FA/h (first word) | README:7, RESULTS:30 | first-word section, synthetic voices, machine not recorded |
+| ~214k parameters | README:12 | `build_head()` in `ww.py:608-612`; 16·96→128, 128→128, 128→1 with LayerNorm = 213,889 |
+| 40+ voices | README:25, RESULTS:82 | `ww.py:55-64`: 39 `KOKORO.train` entries (31 single + 8 mixes) plus 2 `PIPER` train voices |
+| 2 s window; 16 × 96 | README:26 | `ww.py:32-33` (`CLIP = 2 * SR`); head input at `ww.py:611` |
+| 8.5 h stream, 1,500 utterances | README:28, RESULTS:35 | `work/dl/full-2026-11-28/eval.log:2` `stream test: 8.49 h, 1500 falas`; `report.json` `hours` 8.49348, `n_pos`+`n_hard_neg`+`n_sent` = 1,500 |
+| 2026-11-28 UTC; Colab T4 | README:54 | `results/jabuti/run_info.txt:1` (`date_utc`), `:5` (`gpu: Tesla T4`) |
+| 6.1G, 181M, 2.4M, 4.2G, 3.9M | README:55 | `results/jabuti/run_info.txt:15-19` (literal `du -sh` output) |
+| 15,543 clips in 29m31s | README:56 | sum of `gen0.log`–`gen2.log`; `results/jabuti/stage.txt` `03:07:30 gen` → `03:37:01 feats` |
+| 12m42s (whole `train` stage) | README:56 | `results/jabuti/stage.txt` `05:37:43 train` → `05:50:25 eval` |
+| 3.71 h validation stream in 11m02s | README:56 | `train.log:1-2`: `05:37:44 == train`, `05:48:46 stream val: 3.71 h` |
+| 20,000 steps + validation + export in 1m31s | README:56 | `train.log:3` `05:48:52 treino…` → `train.log:16` `05:50:23 salvo … passo 18000` |
+| `WORKERS` = `min(os.cpu_count(), 6)` | README:57 | `ww.py:73` |
+| `ncpu=os.cpu_count()` for noise/pos/neg | README:57 | `ww.py:430,438` |
+| 2026-11-28 UTC, AVX `grep -c` = 2, `nproc` = 2 | README:89 | `work/dl/t08-dl/full-2026-11-28/export.log:3` (epoch `1795848853` = 2026-11-28T06:54:13Z) and `t08_machine.txt` |
+| `tflite` 2.18.0, `ai-edge-litert` 2.4.1, `tensorflow` 2.21.0 | README:89 | `export_versions.txt` |
+| `1.5258789e-05`, `3.4332275e-05`, `0.9984748`/`0.9984748`, `1.1414289474487305e-05` | README:93-96 | `export.log:37-40` |
+| threshold 0.995, patience 3, triggers `[53.76, 60.72, 64.16, 67.52]` | README:98, RESULTS:20 | `results/jabuti/report.json` `threshold_from_val`/`patience_from_val`; `export.log:42-45` |
+| 26 warm-up blocks | README:96,111,114 | `export.log:42`; `export_tflite.py:30` (`WARM = 26`) |
+| 1760 samples, 480-sample mel margin, 8 × 32, 76 × 32 × 1, 96, 16 × 96 | README:102-104,107 | `export.log:1` (`entrada [1 1760]`), `:10` (input `(1, 16, 96)`); `export_tflite.py:28-29` (`FRAME + EXTRA`, `EXTRA = 480`) |
+| `x / 10 + 2` on the mel frames, 76-frame window filled with 1, 16-row window filled with 0 | README:107-108 | `export_tflite.py:258-264` (`np.ones((76, 32))`, `np.zeros((16, 96))`, `m / 10 + 2`) |
+| `[1, 1]` → `[1, 1760]`, arbitrary `0.95`, `patience`, 1 s deaf | README:111,115,118 | `export_tflite.py:207,214` (the patch), `:303` (`0.95`), `:308`; `ww.py:551-562` (`ww.triggers`: `patience` + `refractory=1.0`); `tests/test_scoring.py` pins the patience rule |
+| 30 s of free speech, 5 positives, 5 hard negatives, 1 s / 1.5 s, 3 minutes | README:114 | `export_tflite.py:33-37`: `SAMPLE_N` 5, `SAMPLE_BEFORE` 1.0, `SAMPLE_AFTER` 1.5, `SAMPLE_SPEECH` 35.0 with the 30 s floor enforced at `:82`, `SAMPLE_MAX` 180.0 |
+| 02:58:08 → 06:41:01 | RESULTS:10 | `results/jabuti/stage.txt` |
+| Tesla T4, Xeon 2.00GHz, 12.7 GiB | RESULTS:11 | `results/jabuti/run_info.txt:5-8` |
+| commit `904bf4e…` | RESULTS:12 | `results/jabuti/run_info.txt:2` |
+| 11 alarms, 4 real + 7 TTS, 7.83 h, 8.49 h, 0.5% | RESULTS:18 | `report.json` `test_streaming_official`: `fa_real_speech` 4, `fa_tts_sentences` 7, `listen_h` 7.82668, `hours` 8.49348, `hard_neg_fired` 0.005 |
+| recall 93.5%, 0.31 FA/h, 3.23 h, 1 alarm in a TTS sentence | RESULTS:20 | `report.json` `val_at_pick`: `recall` 0.93532, `fa_per_h` 0.30914, `listen_h` 3.23479, `fa_tts_sentences` 1, `fa_real_speech` 0 |
+| "3-syllable" first word | RESULTS:28 | `RESULTS.md`'s own description; the first word's JSON is not published, as the same line says |
+| first-word 70.5/0.38/1.7% (600 utterances, 3 alarms: 1 real speech + 2 TTS) | RESULTS:30,41 | first-word section, synthetic voices, machine not recorded; **no run record in the repo or `work/dl/`** |
+| round 2 84.0/2.17/19.8% (17 alarms), round 3 71.7/1.92/1.2% (15 alarms: 9 real speech + 6 TTS) | RESULTS:42-43 | first-word section, synthetic voices, machine not recorded; **no run record in the repo or `work/dl/`** |
+| default threshold 0.99, patience 4 (round 2 used it: no validation point passed) | RESULTS:37 | `ww.py:669` (`PATIENCES = (1, 2, 3, 4)`) and `ww.py:686` (`(0.99, max(PATIENCES))` fallback) |
+| 7.83 h vs 8.5 h, and "~8% better" | RESULTS:47 | `report.json` `test_streaming_official`: `listen_h` 7.82668, `hours` 8.49348; `1 - 7.82668/8.49348` = 7.85%, rounded to ~8% in `RESULTS.md` |
+| round 1 `0.3 s` vs round 2 `0.8 s` end delay (`WW_END_JITTER=0.8` reruns round 3) | RESULTS:52,56 | `ww.py:342` (`place(..., end_jitter=0.3)` default) and `ww.py:449` (`WW_END_JITTER` default `0.3`, comment: round 3 uses `0.8`) |
+| round 1 `±8%` pitch/speed vs round 2 `±15%` | RESULTS:53 | `ww.py:334-335` (`rng.uniform(0.92, 1.08)` = ±8%; the comment records round 2's ±15% at 70%) |
+| round 1 `4` copies vs round 2 `6` copies | RESULTS:54 | `ww.py:450` (`placed("pos", 4, …)` = round 1's 4 copies); the `6` exists only in `RESULTS.md` (round 2 is not in the code, per `RESULTS.md:56`) |
+| 96% of hard-negative triggers at 0.52–0.78 s after the word, on validation (round 2) | RESULTS:58 | **no source in the repo or `work/dl/`**: no first-word run record exists, and the window is a measurement, not a constant in the code |
+| round 3 validation 76.1% at 0.31 FA/h, 3.2 h listening | RESULTS:60 | **no source in the repo or `work/dl/`**: no first-word run record; `0.31` is `RESULTS.md:60`'s own arithmetic (1 alarm ÷ 3.2 h), and 3.2 h matches the size of the validation stream the pipeline builds (`jabuti`'s `val_at_pick` `listen_h` is 3.23479 h) |
+| per-voice 95.0, 86.7, 85.8, 70.8, 13.3; val 53.7, 91.0, 81.3 | RESULTS:70-76 | first word, machine not recorded; **no run record in the repo or `work/dl/`** |
+| 8 batch triggers, 10 streaming, 4 of 11 | RESULTS:78 | first word, machine not recorded; **no run record in the repo or `work/dl/`** |
+| 31% → 98%, 90.8% → 75.4%, 78.9%, 71.7% | RESULTS:82-85 | first word, machine not recorded; the leave-one-voice-out and k-of-n scripts are not in the repo |
+| "several triggers in one TTS sentence counted as 1 alarm before; `ww.py` now counts each one", so FA/h can be a little higher | RESULTS:45 | `ww.py:565-578` (`score_stream` counts every trigger inside a sentence: `fa_sent += int(m.sum())`) |
+| "~20 times and 1 minute" per person, "about 5 minutes" per person | README:83, RESULTS:89 | a protocol instruction, not a measurement: no run produced it |
+| `Kokoro-82M` | README:21 | the upstream model's name, not a measurement here: `THIRD_PARTY.md:14` (`huggingface.co/hexgrad/Kokoro-82M`) |
+| "3 syllables or more is easier than 2" | README:76 | guidance, not a measurement: no run in the repo compares 2- vs 3-syllable words. The first word happened to be 3-syllable (`RESULTS.md:28`) |
+| `2>&1`, `WW_SMALL=1`, `Apache 2.0` | README:40,44,135 | not figures: shell syntax and a licence name (`LICENSE`) |
+
+- **What changed (this pass):** the memory line now says real speech *and* the common sentences run through up to `WORKERS` ONNX processes and that `noise`/`pos`/`neg` call `embed_clips(..., ncpu=os.cpu_count())`, instead of claiming "the rest" runs in one process; the leave-one-voice-out entry is qualified to the `jabuti` model; the speed line names `bash colab/run_all.sh` and the committed `results/jabuti/*` paths, says the `gen`/`train` logs stay outside git, and splits the 12m42s into the 11m02s validation-stream build and the 1m31s training loop; the disk line uses the literal `du -sh` units (renaming them to `GB`/`MB` was wrong); `mel` was added next to `head` and `check`; THIRD_PARTY.md now says `ww.py` (`data` and `gen`) and `export_tflite.py mel` do the downloading.
+- **What changed (review pass, round 2):** the table now covers the numbers the reviewer found missing: `RESULTS.md:34-60` (voice count, 80 ms block, 8.5 h / 1,500, the round 1 vs 2 vs 3 recipe constants, the 96% and 76.1% validation measurements, `7.83` vs `8.5` h and the `~8%`) and `README.md:5,83,106-118` (`1280` samples at 16 kHz, `x / 10 + 2`, the `0.95` line, `[1, 1]` → `[1, 1760]`, the `sample` constants). Four citations were corrected: `RESULTS:20` moved off the `84.2%` row (it is `val_at_pick`, not the test row) and onto the threshold row; `test_streaming_official.recall` was rounded to `0.84167` (was `0.84166`); the warm-up constant is `export_tflite.py:30` (`WARM = 26`), not `ww.py`; the voice row says `31 single + 8 mixes` (only `pf_dora` and `pm_alex` are native pt-BR) and cites `ww.py:55-64`. Rows that cannot be traced to a file say so instead of inventing a source.
+- **Notes:** the openWakeWord base-model licence stays ⚠️; the licence verdict is the owner's call, not this task's. Nothing in `work/` is committed, and the `gen`/`train`/`export` logs it cites stay outside git. The first-word numbers have no run record in the repo or in `work/dl/`: they stay as `RESULTS.md` wrote them, and the table marks them as untraceable rather than guessing a source (open question 4).
 - **Acceptance:**
-  - [ ] The "not run yet" list matches reality:
+  - [x] The "not run yet" list matches reality:
     - removed, because they ran in T07 and T08: the word JSON loader in a full training, the `jabuti` example, `colab/run_all.sh` end to end, `export_tflite.py head` and `check`;
     - kept as "not run": everything that still did not run (for example real people with `ww.py real`, the leave-one-voice-out script, `diag.py` on jabuti if it did not run).
-  - [ ] Every disk, speed and memory number in the README has a source. It comes from the jabuti run (`du` in `run_info.txt`, step times in `stage.txt`) with date and machine, or it is labelled as the first word's, or it is removed.
-  - [ ] The "Honest status" box agrees with RESULTS.md and mentions or links the jabuti result.
-  - [ ] The first-word numbers in RESULTS.md say "machine not recorded", in English like the rest of the file. No command or date is added that is not already in the file. Nothing is guessed (open question 4).
-  - [ ] THIRD_PARTY.md covers every URL that `ww.py` (`URLS`) and `export_tflite.py` download, and nothing new without a licence.
-  - [ ] The task report lists every number in README.md and RESULTS.md with its source.
+  - [x] Every disk, speed and memory number in the README has a source. It comes from the jabuti run (`du` in `run_info.txt`, step times in `stage.txt`) with date and machine, or it is labelled as the first word's, or it is removed. (README:55-57 is the disk/speed/memory block; every figure there is from the `jabuti` run, whose date and machine are on README:54 and in `run_info.txt`.)
+  - [x] The "Honest status" box agrees with RESULTS.md and mentions or links the jabuti result. (Both give `84.2%` at `1.41` FA/h and `70.5%` at `0.38`; the box links `RESULTS.md`, which carries the `jabuti` result in its `## jabuti` section at `RESULTS.md:5`, with the table at `RESULTS.md:18`.)
+  - [x] The first-word numbers in RESULTS.md say "machine not recorded", in English like the rest of the file. No command or date is added that is not already in the file. Nothing is guessed (open question 4). (The first-word section says it once, in the verdict line at `RESULTS.md:30`; `:41-43,58-60,70-76,78,82-85` inherit it. No command or date was added: `RESULTS.md:34-37` and `:51-56` repeat only what the code's own constants say, which the table cites.)
+  - [x] THIRD_PARTY.md covers every URL that `ww.py` (`URLS`) and `export_tflite.py` download, and nothing new without a licence. (The five `URLS` keys — `voices`, `base`, `fleurs`, `mls`, `libri` — map to rows 8,10-12,14-17; `export_tflite.py mel` reuses `URLS["base"]` at `:329`, covered by row 8.)
+  - [x] The task report lists every number in README.md and RESULTS.md with its source. (The table above; the numbers that no file in the repo or `work/dl/` can back are marked **no source** instead of being given a made-up one.)
 - **Test command:** `grep -nE "[0-9]" README.md RESULTS.md` (go through each hit), `grep -n "not run" README.md`
 - **Gate:** none
 - **Depends on:** T09, T10, T14
