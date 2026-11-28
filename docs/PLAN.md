@@ -170,9 +170,9 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
 
 ## T05. Check audio, and `check` compares triggers
 
-T05 has two parts. **T05a** is the behavior. It is in the unpushed commits `f82883b`, `bca535a`, `bd5812b` and `edbbd05`, plus the `fix(export)` commit on top of them (`750d373` before T05b). Review round 3 found no functional bug in it. **T05b** cleans those commits so they can be pushed. T05 is done only when both parts are done, and T06 waits for both.
+T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bca535a`, `bd5812b` and `edbbd05`, plus the `fix(export)` commit on top of them. Review round 3 found no functional bug in it. **T05b** cleaned those commits so they could be pushed. Both parts are done, and T06 waits for them.
 
-### T05a. Behavior (done, not pushed)
+### T05a. Behavior (done)
 
 - **Goal:** A3 can say "the triggers match" honestly.
 - **Why:**
@@ -205,7 +205,7 @@ T05 has two parts. **T05a** is the behavior. It is in the unpushed commits `f828
 - **Gate:** none
 - **Depends on:** T04
 
-### T05b. Clean the T05 commits before the push
+### T05b. Clean the T05 commits before the push (done)
 
 - **Goal:** the unpushed T05 commits pass T12 checks 1 and 4, follow the language of the history, and leave nothing untracked, so the orchestrator can push them.
 - **Why (review round 3):**
@@ -231,12 +231,12 @@ T05 has two parts. **T05a** is the behavior. It is in the unpushed commits `f828
   7. Delete the untracked tool folder at the repo root (`git status --porcelain --untracked-files=all` names it).
   8. Run the test command below. Make no commit after it. If a trailer is back after step 5 or 6, do not loop on `--amend`: return BLOQUEIO with the output of the trailer check.
 - **Acceptance** (all checked after the last commit):
-  - [ ] `git rev-list --count origin/main..HEAD` prints `6`, and `git merge-base --is-ancestor edbbd05 HEAD` exits 0.
-  - [ ] `git diff 750d373 HEAD -- export_tflite.py` and `git diff t05-backup HEAD -- docs/PLAN.md` print nothing.
-  - [ ] Only comment lines changed in `tests/test_export.py` since `750d373`, the phrase "a sobra entra no corpo" is gone, and the new comment says the warm-up takes the whole 2.5 s gap.
-  - [ ] No commit message in `origin/main..HEAD` has a trailer, an e-mail, a `Co-authored-by`, a `Signed-off-by` or a link. Every subject and body is in English; Portuguese appears only inside backticks, quoting program output such as `disparos iguais: sim|não`.
-  - [ ] `git status --porcelain --untracked-files=all` prints nothing.
-  - [ ] `.venv/bin/python -m pytest -q` exits 0.
+  - [x] `git rev-list --count origin/main..HEAD` prints `6`, and `git merge-base --is-ancestor edbbd05 HEAD` exits 0.
+  - [x] `git diff 750d373 HEAD -- export_tflite.py` and `git diff t05-backup HEAD -- docs/PLAN.md` print nothing.
+  - [x] Only comment lines changed in `tests/test_export.py` since `750d373`, the phrase "a sobra entra no corpo" is gone, and the new comment says the warm-up takes the whole 2.5 s gap.
+  - [x] No commit message in `origin/main..HEAD` has a trailer, an e-mail, a `Co-authored-by`, a `Signed-off-by` or a link. Every subject and body is in English; Portuguese appears only inside backticks, quoting program output such as `disparos iguais: sim|não`.
+  - [x] `git status --porcelain --untracked-files=all` prints nothing.
+  - [x] `.venv/bin/python -m pytest -q` exits 0.
 - **Test command** (expected output after `#`). Before T05b, every check from `grep -c 'a sobra entra no corpo'` to `git status` fails because of findings 1–4, and the `t05-backup` line fails because step 1 has not run:
   ```
   R=origin/main..HEAD
