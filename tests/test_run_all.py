@@ -52,12 +52,29 @@ def montar(base):
     escrever(os.path.join(base, "colab", "setup.sh"), SETUP_STUB)
     escrever(os.path.join(base, "bin", "python"), PY_STUB)
     escrever(os.path.join(base, "bin", "git"), GIT_STUB)
+    # Sem GPU por padrão: o `gpu: none` deixa de depender do nvidia-smi do host.
+    # Quem testa uma GPU chama montar_nvidia_smi() depois.
+    montar_nvidia_smi(base, "NVIDIA-SMI has failed", 9)
 
 
 def montar_nvidia_smi(base, saida, codigo):
     escrever(
         os.path.join(base, "bin", "nvidia-smi"),
         "#!/usr/bin/env bash\necho \"%s\"\nexit %d\n" % (saida, codigo),
+    )
+
+
+def montar_nproc(base, saida, codigo):
+    escrever(
+        os.path.join(base, "bin", "nproc"),
+        "#!/usr/bin/env bash\necho \"%s\"\nexit %d\n" % (saida, codigo),
+    )
+
+
+def montar_setup_falha(base):
+    escrever(
+        os.path.join(base, "colab", "setup.sh"),
+        "#!/usr/bin/env bash\necho \"setup falhou de propósito\" >&2\nexit 1\n",
     )
 
 
@@ -238,6 +255,45 @@ def test_run_info_sem_caminho_absoluto_nem_hostname(tmp_path):
     # O du só pode ter anexado caminhos relativos.
     caminhos = {linha.split()[-1] for linha in texto.splitlines() if linha.strip()}
     assert {"data", "models", "out"} <= caminhos
+
+
+def test_run_info_registra_nproc(tmp_path):
+    base = str(tmp_path)
+    montar(base)
+    r = rodar(base)
+    assert r.returncode == 0, r.stderr
+    nproc = [l for l in run_info(base).splitlines() if l.startswith("nproc: ")]
+    assert nproc, run_info(base)
+    assert nproc[0].split(": ", 1)[1].isdigit()
+
+
+def test_nproc_que_falha_nao_derruba_a_cadeia(tmp_path):
+    base = str(tmp_path)
+    montar(base)
+    montar_nproc(base, "não deu", 1)
+    r = rodar(base)
+    assert r.returncode == 0, r.stderr
+    texto = run_info(base)
+    assert "nproc: unknown" in texto
+    assert "não deu" not in texto
+    assert stages(base)[-1].endswith("ALLDONE")
+
+
+def test_setup_falha_nao_copia_run_info_antigo(tmp_path):
+    base = os.path.join(str(tmp_path), "run")
+    destino = os.path.join(str(tmp_path), "save")
+    montar(base)
+    montar_setup_falha(base)
+    escrever(os.path.join(base, "run_info.txt"), "commit: OLD\ngpu: OLD\n")
+    r = rodar(base, save=destino)
+    assert r.returncode != 0
+    assert any("FAILED" in linha for linha in stages(base))
+    # O run_info.txt da execução anterior não pode vazar para o WW_SAVE.
+    for nome in os.listdir(destino):
+        caminho = os.path.join(destino, nome)
+        if os.path.isfile(caminho):
+            with open(caminho, encoding="utf-8", errors="replace") as f:
+                assert "OLD" not in f.read(), nome
 
 
 def test_ww_save_copia_apos_sucesso(tmp_path):

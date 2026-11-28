@@ -31,6 +31,8 @@ on_err() { rc=$?; st "FAILED (exit $rc), veja os *.log"; kill $(jobs -p) 2>/dev/
 trap on_err ERR
 SMALL=()
 if [ "${WW_SMALL:-}" = "1" ]; then SMALL=(--small); fi
+# Antes do setup: se ele falhar, o save() não leva o run_info.txt de uma execução anterior.
+rm -f run_info.txt
 st setup; bash colab/setup.sh > setup.log 2>&1
 # Registro da execução: comando, commit, data, máquina e versões. Nada absoluto, nem host name.
 : > run_info.txt
@@ -46,6 +48,10 @@ fi
 info "gpu: ${gpu:-none}"
 cpu=$(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2- | sed 's/^[[:space:]]*//' || true)
 info "cpu: ${cpu:-unknown}"
+# A extração de features usa os.cpu_count() workers: o núcleo entra no registro.
+# Em `if`, um nproc que falha não aciona o trap ERR; a saída dele também é descartada.
+if nproc_out=$(nproc 2>/dev/null); then :; else nproc_out=; fi
+info "nproc: ${nproc_out:-unknown}"
 if grep -qw avx /proc/cpuinfo 2>/dev/null; then avx=yes; else avx=no; fi
 info "avx: $avx"
 ram=$(awk '/MemTotal/ {printf "%.1f GiB", $2/1048576}' /proc/meminfo 2>/dev/null || true)
