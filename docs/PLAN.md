@@ -83,7 +83,7 @@ Effort is implementation time. For GPU tasks it is the runner's work; the wall-c
 - **Files:** none, or the history if option 2 is chosen.
 - **Acceptance:**
   - [x] The owner chose option 1 or 2, and the choice is written in the task report (option 2).
-  - [ ] If option 2: `git log origin/main --format=%B | grep -ci "committed by"` prints `0`, and every agent re-synced before pushing again. The force-push is the orchestrator's step and had not run when the rewritten history was handed back, so on the local branch the check prints `0` and on `origin/main` it still prints `1` until the push.
+  - [x] If option 2: `git log origin/main --format=%B | grep -ci "committed by"` prints `0`, and every agent re-synced before pushing again. The force-push was done with `--force-with-lease=main:fe832d2` on 2026-11-28, so `origin/main` moved from `fe832d2` to `7d04900`; after `git fetch origin` the check prints `0` on `origin/main`.
 - **Test command:** `git log origin/main --format=%B`
 - **Gate:** DONO. A force-push is the owner's call, never an agent's.
 - **Depends on:** —
