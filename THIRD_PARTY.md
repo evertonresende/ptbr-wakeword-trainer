@@ -1,11 +1,11 @@
 # Third-party licences
 
-Only sources that allow commercial use go into training. Checked in November 2026; check again before you ship.
+Only sources that allow commercial use go into training. The openWakeWord base models (`melspectrogram` and `embedding_model`) ship with your head. The upstream repo gives them no licence of their own, and its README puts all of its included pre-trained models under CC BY-NC-SA 4.0 (non-commercial). Their commercial use here is the owner's decision (2026-11-28), not an upstream licence: see [openWakeWord base models](#openwakeword-base-models). Checked in November 2026; check again before you ship.
 
 | What | Used for | Licence | Commercial use | Source |
 |---|---|---|---|---|
 | openWakeWord 0.6.0 (code) | features, streaming scoring | Apache 2.0 | ✅ | pypi.org/project/openwakeword |
-| `melspectrogram` + `embedding_model` (release v0.5.1; also the `.tflite` files that `export_tflite.py mel` downloads from the same release) | shared base that ships with your head | the README says all pre-trained models are CC BY-NC-SA 4.0; the embedding derives from Google's `speech_embedding` (Apache 2.0) | ⚠️ **unclear, check before shipping** | github.com/dscripka/openWakeWord/releases/tag/v0.5.1 |
+| `melspectrogram` + `embedding_model` (release v0.5.1: the `.onnx` files that `ww.py data` downloads and the `.tflite` files that `export_tflite.py mel` downloads) | shared base that ships with your head | none per file upstream; the upstream README puts all of its included pre-trained models under CC BY-NC-SA 4.0 (non-commercial): see [openWakeWord base models](#openwakeword-base-models) | ✅ **by the owner's decision (2026-11-28), not an upstream licence** | github.com/dscripka/openWakeWord/releases/tag/v0.5.1 |
 | Your trained head (`out/<name>.onnx`) | the wake word | yours, trained only on the sources below | ✅ | `ww.py` |
 | Piper `pt_BR-faber-medium` | training voice | dataset CC0; base hifi_tts_92 (Hi-Fi TTS, CC BY 4.0) | ✅ | huggingface.co/rhasspy/piper-voices |
 | Piper `pt_BR-cadu-medium` | training voice | dataset CC0; base rdh (CC0) | ✅ | same |
@@ -20,3 +20,27 @@ Only sources that allow commercial use go into training. Checked in November 202
 Datasets, voices and models are downloaded by `ww.py` (`data` and `gen`) and `export_tflite.py mel`; none of them are stored in this repo.
 
 Recordings of real people stay on your machine, outside the repo, and are only used for measuring.
+
+## openWakeWord base models
+
+Read on 2026-11-28 from upstream `main` at commit `368c037` (github.com/dscripka/openWakeWord/tree/368c03716d1e92591906a84949bc477f3a834455). Quotes are as the README renders them.
+
+**What the sources say**
+
+- README, "License": "All of the code in this repository is licensed under the Apache 2.0 license. All of the included pre-trained models are licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International license due to the inclusion of datasets with unknown or restrictive licensing as part of the training data."
+- README, "Model Architecture", on `melspectrogram`: "an ONNX implementation of Torch's melspectrogram function with fixed parameters is used".
+- The same section, on `embedding_model`: "This model is provided by Google as a TFHub module under an Apache-2.0 license. For openWakeWord, this model was manually re-implemented", and it "gains its strong performance from extensive pre-training on large amounts of data".
+- `notebooks/converting_google_speech_embedding_model.ipynb` copies the weights of Google's model into that re-implementation: `reimplemented_model.set_weights(embedding_model.get_weights())`.
+- Google's `speech_embedding` model on Kaggle (`google/speech-embedding`, TensorFlow1, version 1) lists its licence as Apache 2.0: www.kaggle.com/models/google/speech-embedding. The README's TF Hub link now returns 404.
+
+**What the sources do not say**
+
+- No upstream file gives `melspectrogram` or `embedding_model` a licence of its own. The "License" section names neither file. The "Pre-Trained Models" table lists only wake-word models, and the code keeps the two files apart from them (`FEATURE_MODELS`, not `MODELS`, in `openwakeword/__init__.py`), but no text says that the licence sentence leaves them out.
+- The Apache 2.0 above is the licence of Google's original model. It is not a licence that openWakeWord gives to its `embedding_model` files.
+- Issues #313, #338, #346, #348 and #357 (github.com/dscripka/openWakeWord/issues) ask this question. On 2026-11-28 all five are open, with no reply from the maintainer.
+
+**What the owner decided (2026-11-28)**
+
+- `melspectrogram` may be used commercially. The README describes it as a fixed-parameter transform, not as a trained model. This is the owner's decision, not an upstream licence.
+- `embedding_model` may be used commercially. The owner was shown the "License" sentence above, was told that CC BY-NC-SA 4.0 does not allow commercial use, and answered "embedding ok". This is the owner's decision, not an upstream licence, and it does not change what the sources say.
+- Check again if upstream answers one of those issues or changes its README.

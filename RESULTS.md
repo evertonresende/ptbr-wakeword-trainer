@@ -88,4 +88,4 @@ Hard negatives that fired at the chosen point: 8 triggers in batch scoring, 10 i
 
 1. **Real recordings.** About 5 minutes per person: the word ~20 times plus 1 minute of normal talk. Then run `python ww.py real <folder>`. This is the only way to know the real-world recall.
 2. **More real timbres in training.** Use voice conversion toward real Brazilian voices, for example Common Voice pt (CC0). Check each model's licence first.
-3. **Base model licence.** The openWakeWord melspectrogram and embedding files are still marked ⚠️ in [THIRD_PARTY.md](THIRD_PARTY.md).
+3. **Base model licence.** Commercial use of the openWakeWord `melspectrogram` and `embedding_model` is the owner's decision (2026-11-28), not an upstream licence. Next: check again if upstream changes its licence text. See [THIRD_PARTY.md](THIRD_PARTY.md#openwakeword-base-models).

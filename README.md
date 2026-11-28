@@ -134,4 +134,4 @@ Code comments are in Portuguese.
 
 - Code: [Apache 2.0](LICENSE).
 - Datasets, voices and base models have their own licences: see [THIRD_PARTY.md](THIRD_PARTY.md).
-- ⚠️ Check the licence of the openWakeWord base models before shipping a product.
+- ⚠️ openWakeWord base models: commercial use of `melspectrogram` and `embedding_model` is the owner's decision (2026-11-28), not an upstream licence; the upstream README puts all of its included pre-trained models under CC BY-NC-SA 4.0 (non-commercial). Sources and decision: [THIRD_PARTY.md](THIRD_PARTY.md#openwakeword-base-models).
