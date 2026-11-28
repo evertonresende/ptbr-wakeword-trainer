@@ -529,9 +529,18 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 - **Gate:** none
 - **Depends on:** T09, T10, T14
 
-## T12. Leak sweep
+## T12. Leak sweep (done)
 
 - **Goal:** nothing private in what would be published (A5).
+- **Task report (2026-11-28, sweep of `origin/main` at `36d2cdd`, run by the reviewer on the local development VM without a GPU):** PASS in all 5 checks, 0 leaks.
+  - **Scope:** `git fetch origin` ran first, and `git ls-remote origin` lists only `HEAD` and `refs/heads/main`, both at `36d2cddda0ac0aa52d4418cdef4e947aa6ba260e` (the same as the local `HEAD`). The sweep covers the 38 commits of `origin/main` (from root `273e8f4867e36d9e54155129520294b5169e0a43` through `36d2cddda0ac0aa52d4418cdef4e947aa6ba260e`, inclusive), the 22 tracked files at `HEAD`, and the history patches; the history has 0 binary files.
+  - **Check 1, e-mails:** `git grep -nIE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' origin/main` → 0 hits; `git log origin/main -p --format='%H%n%B' | grep -nE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'` → 0 hits. The metadata check, `git log origin/main --format='%H %ae %ce'` piped to a `grep -vE` that keeps only lines whose two addresses are not both the configured noreply address, printed nothing (0 lines): the author and committer of all 38 commits use it, which the allowed list accepts.
+  - **Check 2, machine paths:** `git grep -nIE '<the four path prefixes listed in check 2 below>' origin/main` → 6 hits; `git log origin/main -p --format='%H%n%B' | grep -nE '<the same four prefixes>'` → 20 hits, 0 of them in commit messages. Every hit is one of the search patterns that T04 and T09 wrote in this plan (`docs/PLAN.md:169,395,416`) or that this block defines, plus `tests/test_run_all.py:247-248`; the allowed list accepts the patterns themselves.
+  - **Check 3, tokens and keys:** `git grep -nIE '<the token and key patterns listed in check 3 below>' origin/main` → 2 hits, both the pattern definition in this block; `git log origin/main -p --format='%H%n%B' | grep -nE '<the same patterns>'` → 3 hits, 0 in commit messages. All allowed, for the same reason.
+  - **Check 4, profile links:** `git grep -nIE 'https?://|(github|gitlab|linkedin|twitter|x)\.com/|huggingface\.co/|openslr\.org/|pypi\.org/|fbaipublicfiles\.com/' origin/main` → 20 hits; `git log origin/main -p --format='%H%n%B' | grep -nE 'https?://|(github|gitlab|linkedin|twitter|x)\.com/|huggingface\.co/|openslr\.org/|pypi\.org/|fbaipublicfiles\.com/'` → 33 hits. All are the Apache 2.0 licence text (`LICENSE:3,195`), third-party sources (`README.md:5,18,19,21`, `THIRD_PARTY.md:7,8,10,14-17`, `ww.py:76-81`) and `docs/PLAN.md:512`. All 38 messages were read: 0 `Committed by` footers, 0 `Co-authored-by`/`Signed-off-by` trailers and 0 profile links.
+  - **Check 5, private terms:** run by the reviewer with the list it receives from the orchestrator. The list stayed in a file outside git (`<list-file>`, made with `mktemp` and removed on exit) and never entered the repo, a commit, a commit message or this report. `git grep -nIFi -f <list-file> origin/main` → 5 hits; `git log origin/main -p --format='%H%n%B' | grep -nFi -f <list-file>` → 18 hits, 0 in commit messages; `git log origin/main --format='%H|%an|%ae|%cn|%ce' | grep -nFi -f <list-file>` → 0 hits in the author/committer metadata of any of the 38 commits. All 23 hits are the same path pattern that check 2 already covers; 0 hits for the other terms. Allowed.
+  - **Tests:** `.venv/bin/python -m pytest -v` → `42 passed in 5.69s` (Python 3.12.3, pytest 9.2.0), exit 0.
+  - **Fixes:** none. 0 FAILs, so no history rewrite was needed, and nothing under `work/` was touched.
 - **Files:** none, unless a hit must be fixed (then the file with the hit). The private term list never enters the repo.
 - **Scope:**
   - the tracked files of the last commit;
@@ -553,9 +562,9 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
   - the noreply author e-mail in commit metadata (configured identity, not touched by agents);
   - the search patterns themselves, where this plan and the tests define them (T04, T09, T12).
 - **Acceptance:**
-  - [ ] Checks 1–5 give 0 hits in the files, outside the allowed cases.
-  - [ ] Checks 1–5 give 0 hits in the history, outside the allowed cases and outside what D1 decided to keep.
-  - [ ] The task report has each command with its hit count. The hits themselves are not committed.
+  - [x] Checks 1–5 give 0 hits in the files, outside the allowed cases.
+  - [x] Checks 1–5 give 0 hits in the history, outside the allowed cases and outside what D1 decided to keep.
+  - [x] The task report has each command with its hit count. The hits themselves are not committed.
 - **Test command:** the commands above.
 - **Gate:** none. Check 5 does not wait for the owner: the reviewer runs it with the list from the orchestrator.
 - **Depends on:** D1, T11
