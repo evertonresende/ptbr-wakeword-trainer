@@ -57,8 +57,8 @@ T04 ─> T14 run-record hygiene ─> T11
 | T03 | `run_all.sh` under test, with a small mode | none | — | 2 h |
 | T04 | Run record and saving outside the runtime | none | T03 | 2 h |
 | T05 | Check audio, and `check` compares triggers | none | T04 | 2–3 h |
-| T06 | Smoke run on Colab (`WW_SMALL=1`) + export | GPU | D1, T01–T05 | 1 h of work; wall-clock not measured |
-| T07 | Full jabuti run on Colab | GPU | T06 | 1 h of work; wall-clock not measured |
+| T06 | Smoke run on Colab (`WW_SMALL=1`) + export | GPU | D1, T01–T05 | 1 h of work; run took ~15.7 min |
+| T07 | Full jabuti run on Colab | GPU | T06 | 1 h of work; run took 3h42m53s |
 | T08 | TFLite export and check on the jabuti model | GPU | T05, T07 | 1 h |
 | T09 | "jabuti" section in RESULTS.md | none | T07 | 1 h |
 | T10 | Export numbers in the README | none | T08 | 1 h |
@@ -67,7 +67,7 @@ T04 ─> T14 run-record hygiene ─> T11
 | T13 | Final check of A1–A5 | none | all | 0.5 h |
 | T14 | Run-record hygiene | none | T04 | 1 h |
 
-Effort is implementation time. For GPU tasks it is the runner's work; the wall-clock time of `run_all.sh` was never measured (it never ran from start to end).
+Effort is implementation time. For GPU tasks it is the runner's work. The wall-clock time of `run_all.sh` was not measured when this plan was written; T06 and T07 have run it from start to end since, and their `stage.txt` gives the times.
 
 ---
 
@@ -302,7 +302,7 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 - **Gate:** GPU
 - **Depends on:** D1, T01, T02, T03, T04, T05
 
-## T07. Full jabuti run on Colab
+## T07. Full jabuti run on Colab (done)
 
 - **Goal:** the official jabuti result (A2).
 - **Files:** none in the repo. The results go to `$WW_SAVE`; T09 commits the small text files.
@@ -312,15 +312,40 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
   3. Run `export WW_SAVE=<folder>/full-<UTC date>`.
   4. Run `nohup bash colab/run_all.sh > run.log 2>&1 &`, without `WW_SMALL`, with `WW_WORD` unset or `words/jabuti.json`.
   5. If the runtime dies, the disk is gone. Start again. `$WW_SAVE` shows where it stopped.
+- **Run record:** Colab Tesla T4 runtime, 2026-11-28 from `02:58:08` to `06:41:01` UTC (`stage.txt`). Bundle `work/ww.bundle` (sha256 `e2412091…a0dd`) whose only head is `904bf4e96a6c2493863b5d2c447db76201ecf9eb`; the runtime checkout printed the same SHA (`run_info.txt`). CI `tests.yml` run `46098396078` concluded `success` on that SHA. `run_info.txt` records `command: bash colab/run_all.sh`, an empty `WW_SMALL`, and the date above; it has no `nproc` line, because T14 landed after this SHA. The runner's `rm -rf work out stage.txt *.log run_info.txt`, the `WW_SAVE` path and `WW_WORD` being unset come from the runner's report, not from a file: no artifact records them, and the download folder name is the only trace of `WW_SAVE`. `words/jabuti.json` is the default word (`ww.py:47`). It passed on the first run, so no `F-xx` task was needed.
+- **Machine (`run_info.txt`):** `gpu: Tesla T4`, `cpu: Intel(R) Xeon(R) CPU @ 2.00GHz`, `avx: yes`, 12.7 GiB of RAM. Python 3.13.16, torch 2.14.1+cu130, onnxruntime 1.32.0, openwakeword 0.6.0, kokoro 0.9.4, piper-tts 1.8.0. Disk at the end, from `run_info.txt`: `data` 6.1G, `voices` 181M, `models` 2.4M, `work` 4.2G, `out` 3.9M.
+- **Official numbers** (`report.json`, `test_streaming_official` and `val_at_pick`). FA/h divides by `listen_h`, the hours outside the inserted word and hard-negative windows; the stream hours (`hours`) are shown next to it with their own label:
+
+  | Set | Recall | FA/h (listen h) | Stream | Hard negatives that fire |
+  |---|---|---|---|---|
+  | Test, streaming | **84.2%** (600 positives) | **1.41** (11 alarms in 7.83 h: 4 in real speech, 7 in TTS sentences) | 8.49 h | 0.5% |
+  | Validation at pick | 93.5% (402 positives) | 0.31 (1 alarm in 3.23 h, a TTS sentence; 0 in real speech) | 3.71 h | 2.2% |
+
+  Threshold 0.995 and patience 3 came from validation only (`threshold_from_val`, `patience_from_val`). The saved model is from step 18000 of 20000 (`train.log`), written at `05:50:23`, before `eval` started at `05:50:25`.
+- **`check.wav`** (`sample.log`): 69.0 s; 16 kHz mono int16 and 68.98 s, both from the `check.wav` header (`sample.log` prints neither the rate, the channels nor the sample format); 5 positives, 5 hard negatives, and 35.0 s of free speech in 9 pieces.
+- **Stage times** (`stage.txt`, consecutive timestamps; total 3h42m53s):
+
+  | Stage | Duration | Notes |
+  |---|---|---|
+  | setup | 39 s | |
+  | data | 8m43s | |
+  | gen | 29m31s | 3 parts in parallel (`gen0.log`–`gen2.log`) |
+  | feats | 2h00m42s | real speech alone took 5225 s (`feats.log:17`) |
+  | train | 12m42s | |
+  | eval | 50m33s | the streaming test alone took 1521 s (`eval.log:4`) |
+  | sample | 3 s | |
+
+- **Notes:** `data.log` shows the first two LibriSpeech mirrors failing (one `Network is unreachable`, one an SSL hostname mismatch on `us.openslr.org`) before `dados ok`; the stage still succeeded. `setup.log` warns that `openwakeword 0.6.0` wants `tflite-runtime`, which is not installed; the run was not affected. `run.log` is 0 bytes because every stage writes its own log. There is no `out/reference.json`: `WW_SAVE` does not copy it and it was not in `out/`, so T08 has to make it again together with the `.tflite` files. `$WW_SAVE` kept no record of when the runtime was created or deleted, so no GPU-hour figure is reported (same rule as T06).
+- **Kept for T08:** `work/dl/full-2026-11-28/` (19 files: `jabuti.onnx`, `head.pt`, `melspectrogram.onnx`, `embedding_model.onnx`, `report.json`, `val_pick.json`, `check.wav`, `run_info.txt`, `stage.txt` and every `*.log`) and `work/dl/full.tgz` (sha256 `b22527ad9d4ac812ed481f226c32ec2fb1a3284729c7816f8fa018b40de3f6d7`), checked with `sha256sum` on 2026-11-28. `work/` is git-ignored. No token appears in any downloaded file; the only `TOKEN` match is the HF Hub unauthenticated-request warning in `gen*.log`.
 - **Acceptance:**
-  - [ ] `tail -1 stage.txt` ends with `ALLDONE`.
-  - [ ] `$WW_SAVE` has:
+  - [x] `tail -1 stage.txt` ends with `ALLDONE` (`06:41:01 ALLDONE`).
+  - [x] `$WW_SAVE` has:
     - `report.json` with `test_streaming_official`;
     - `run_info.txt`, `stage.txt` and the logs;
     - `check.wav`, `head.pt` and `jabuti.onnx`.
-  - [ ] The SHA in `run_info.txt` is on `origin/main`, with green CI.
-  - [ ] `run_info.txt` shows `WW_SMALL` empty.
-  - [ ] Nothing was changed after seeing the test numbers.
+  - [x] The SHA in `run_info.txt` is on `origin/main`, with green CI (`904bf4e` is an ancestor of `origin/main`; `tests.yml` run `46098396078` = `success`).
+  - [x] `run_info.txt` shows `WW_SMALL` empty.
+  - [x] Nothing was changed after seeing the test numbers: the model was saved at step 18000 during `train` (`05:50:23`), before `eval` wrote the test numbers, and the code is the bundle's `904bf4e` (per the runner's report; `run_info.txt` records HEAD only, with no `git status` or `git diff`).
 - **Test command:** `tail -1 stage.txt`, `python -c "import json; print(json.load(open('out/report.json'))['test_streaming_official'])"`
 - **Gate:** GPU
 - **Depends on:** T06
