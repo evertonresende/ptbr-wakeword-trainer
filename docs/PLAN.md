@@ -419,16 +419,24 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 - **Gate:** none
 - **Depends on:** T07
 
-## T10. Export numbers in the README
+## T10. Export numbers in the README (done)
 
 - **Goal:** A3 in the docs.
 - **Files:** `README.md` ("Running on a phone" and "Checking your port").
+- **Verification (2026-11-28, on top of `f8ff42b`):** every number was checked against T08's `export.log` in `work/dl/t08-dl/full-2026-11-28/`.
+  - `grep -nE "dif máx|cabeça|disparos" export.log` prints `mel: dif máx 1.5258789e-05` (:37), `embedding: dif máx 3.4332275e-05` (:38), `cabeça: tflite [0.9984748] onnx [0.9984748]` (:39), `streaming … dif máx 1.1414289474487305e-05` (:40) and `disparos iguais: sim` (:45).
+  - `python -c "import json; r=json.load(open('report.json')); print(r['threshold_from_val'], r['patience_from_val'])"` prints `0.995 3`, which is the operating point the README names.
+  - `cat t08_machine.txt` prints `grep -c avx /proc/cpuinfo: 2` and `nproc: 2`.
+  - `grep -n "4e-6\|not run" README.md` prints only the `Still new and not run yet:` heading (line 59), so `4e-6` is gone and the export commands are out of that list.
+  - `.venv/bin/python -m pytest -q` prints `42 passed`.
+- **What changed:** a "Measured on jabuti" block after the "Running on a phone" intro, with the command, the UTC date, the machine and the three TFLite package versions; the four export numbers and the trigger line; the `4e-6` sentence removed from "Checking your port"; and `export_tflite.py head` and `check` dropped from the "not run yet" list.
+- **Notes:** the head row is labelled as each model's raw score on one fixed random input, not a difference (the same correction as the T06 review finding and the T08 record). The `4e-6` sentence was removed, not relabelled: no file in the repo records that run, so AGENTS.md ("a number only with the run that produced it") does not allow keeping it. The remaining "not run yet" entries (the word JSON loader in a full training, the `jabuti` example, `colab/run_all.sh` end to end) are T11's, so they were left alone.
 - **Acceptance:**
-  - [ ] The README gives the maximum differences measured on jabuti (mel, embedding, head, streaming after warm-up) and says if the triggers match at the validation point.
-  - [ ] It also gives the command, the date, the machine (CPU with AVX) and the TFLite package versions.
-  - [ ] The sentence about "an earlier version of this check measured 4e-6" is removed, or clearly labelled as the first word's earlier check.
-  - [ ] `export_tflite.py head` and `check` are no longer in the "not run yet" list.
-  - [ ] The numbers equal the lines in T08's `export.log`. The log itself is not committed (it prints absolute paths).
+  - [x] The README gives the maximum differences measured on jabuti (mel, embedding, head, streaming after warm-up) and says if the triggers match at the validation point.
+  - [x] It also gives the command, the date, the machine (CPU with AVX) and the TFLite package versions.
+  - [x] The sentence about "an earlier version of this check measured 4e-6" is removed, or clearly labelled as the first word's earlier check.
+  - [x] `export_tflite.py head` and `check` are no longer in the "not run yet" list.
+  - [x] The numbers equal the lines in T08's `export.log`. The log itself is not committed (it prints absolute paths).
 - **Test command:** `grep -n "4e-6\|not run" README.md`
 - **Gate:** none
 - **Depends on:** T08
