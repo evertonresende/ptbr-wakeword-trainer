@@ -36,7 +36,7 @@ T03 run_all tested ─> T04 run record ─> T05 check audio + triggers ─┤
                                                                     v
                     T06 smoke (GPU) ─> T07 full run (GPU) ─┬─> T08 export (GPU) ─> T10 README export
                                                            └─> T09 RESULTS jabuti
-                    T09 + T10 + T14 ─> T11 claims audit ─> T12 leak sweep ─> T15 base-model licence ─> T16 clean-up + CI ─> T13 final check
+                    T09 + T10 + T14 ─> T11 claims audit ─> T12 leak sweep ─> T15 base-model licence ─> T16 clean-up + CI ─> T13 final check ─> T17 public repo
 T04 ─> T14 run-record hygiene ─> T11
 ```
 
@@ -48,6 +48,7 @@ T04 ─> T14 run-record hygiene ─> T11
 | 4 | T09, T10 | yes (RESULTS.md vs README.md) |
 | 5 | T11, T12 | no |
 | 6 | T15, then T16 (T16 ends with T13) | no (T13's evidence must cover T15's edits) |
+| 7 | T17 | no (after T13) |
 | any time before T11 | T14 | yes, but not at the same time as T10 (both edit `README.md`) |
 
 | Id | Title | Gate | Depends on | Effort |
@@ -69,6 +70,7 @@ T04 ─> T14 run-record hygiene ─> T11
 | T14 | Run-record hygiene | none | T04 | 1 h |
 | T15 | Licence of the openWakeWord base models | none | T12 | 0.5 h |
 | T16 | Clean-up: plan records, CI actions, then T13 | none | T15 | 1 h, plus waiting for CI |
+| T17 | Public repo: fix the texts and the leak criterion | none | T16 | 1 h |
 
 Effort is implementation time. For GPU tasks it is the runner's work. The wall-clock time of `run_all.sh` was not measured when this plan was written; T06 and T07 have run it from start to end since, and their `stage.txt` gives the times.
 
@@ -902,6 +904,123 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 - **Gate:** none. Both pushes are the orchestrator's call.
 - **Depends on:** T15
 
+## T17. Public repo: fix the texts and the leak criterion
+
+- **Goal:** the texts say what is true now that the repo is public, and the leak criterion covers all that GitHub serves, not only `origin/main`. The owner's choice about the commits from before D1 is recorded as pending (open question 7); T17 does not wait for it.
+- **Facts (2026-11-29):**
+  - The owner made the repo public on 2026-11-29: the owner said so that day, and the API shows `updated_at` `2026-11-29T11:07:24Z`. The planner's `gh api repos/$R -q '[.visibility, .updated_at] | @tsv'` printed `public` and that value (local development VM).
+  - Hugging Face: the owner accepted the recommendation to stay only on GitHub for now. No model is published.
+  - The reviewer's public sweep (2026-11-29; reported by the reviewer, and the planner reran only what the next bullet lists). Verdict: a leak of low severity, left over from D1, with no private term.
+    - `git ls-remote origin` lists only `HEAD` and `refs/heads/main`.
+    - GitHub still serves by SHA, without login, the chain from before the D1 force-push: 20 commits, root `89a97c0`, tip `fe832d2`. The API, the `.patch` and HTML pages, and the raw-file and archive hosts answer HTTP 200, and an anonymous `git fetch` of the whole chain works. `750d373` and `f0eccec` answer 404 or 422. The repo's activity shows the force-push at 2026-11-28T02:29:44Z (`fe832d2` → `7d04900`).
+    - The last line of the message of `89a97c0` is the footer that D1 removed. It is public now. D1's check passes because it reads only `origin/main`.
+    - Apart from that footer, the 20 commits are clean: no blob has a private term, author and committer are the noreply address, no other message has a footer or a trailer, and the trees are the same as those of the rewritten chain (`273e8f4` … `8cc9a6b`).
+    - `origin/main` was swept again and is clean: 52 commits, all noreply, 0 footers, 0 trailers; its hits are the search patterns in this plan and in the tests.
+    - Actions logs: 21 runs. Machine paths appear only as the runner's own home directory, and job logs need a login.
+  - Checked by the planner (2026-11-29, local development VM, on `9e7b42c`): the activity API lists one `force_push` (2026-11-28T02:29:44Z, `fe832d2` → `7d04900`) and no `branch_deletion`. `git rev-list --count origin/main` prints `52`, and its 52 commits have `0` non-noreply addresses, `0` `committed by` lines and `0` trailers. With no git config at all, a fetch of that SHA into an empty scratch repo gets 20 commits with root `89a97c0`. `gh api -i repos/$R/commits/<sha>` answers `HTTP/2.0 200 OK` for `fe832d2` and `HTTP/2.0 422 Unprocessable Entity` for `f0eccec` and `750d373`, and the same fetch of `f0eccec` fails with `not our ref`.
+- **Items** (line numbers of `9e7b42c`; the planner's commit adds two table rows above line 74, so match the old text, not the number):
+  1. `AGENTS.md:3` says "Repo PRIVADO", which is false. Replace it with text (e). Text (e) also asks for T12's checks 1–4 on `HEAD` before every push, because T12's history command reads `origin/main`, which does not have the commits about to be pushed.
+  2. `docs/PLAN.md:909`, in **Out of scope**, says "Making the repo public, releases and packages", which is false. Replace it with text (f).
+  3. A5 (`docs/PLAN.md:11`), T12's scope (`:550`) and T13's A5 box (`:584`) look only at `origin/main`, which is not all that GitHub serves. Append the dated notes (a), (c) and (d). The records stay as they are.
+  4. D1's check (`docs/PLAN.md:92`) reads only `origin/main`, so it prints `0` while the footer is public in `89a97c0`. Append the dated note (b).
+  5. Sweep the commits that GitHub serves outside `origin/main` with T12's checks 1–4 (test command, part 2). The reviewer runs check 5 with `<list-file>`.
+- **Text to paste, word for word** (without the two-space indent of this list). (a)–(d) go at the end of the named line, after one space; (e) and (f) replace the whole line. No line is added or removed, so the other line numbers of both files stay valid.
+  (a) at the end of the line `- **A5.** The leak sweep is clean.`:
+  ```markdown
+  (2026-11-29: the repo is public now. A5 holds for `origin/main` (T13), but not yet for all that GitHub serves: it still serves by SHA the 20 commits from before D1, and their root `89a97c0` still has the footer that D1 removed. See T17 and open question 7.)
+  ```
+  (b) at the end of D1's line `  - [x] If option 2: ...`, which ends with "the check prints `0` on `origin/main`.":
+  ```markdown
+  (2026-11-29: this check reads only `origin/main`. GitHub still serves the old root `89a97c0` by SHA, with the footer: see T17.)
+  ```
+  (c) at the end of T12's scope line `  - every commit message and patch reachable from ...`:
+  ```markdown
+  Since the repo became public (2026-11-29), also every commit that GitHub still serves by SHA after a force-push or a branch deletion; T17 has the command.
+  ```
+  (d) at the end of T13's line `  - [x] A5: ...`:
+  ```markdown
+  (2026-11-29: this covers `origin/main` only. T17 sweeps the commits that GitHub still serves by SHA.)
+  ```
+  (e) replaces line 3 of `AGENTS.md`:
+  ```markdown
+  - Repo PÚBLICO (decisão do dono, 2026-11-29). Tudo que vai no push fica público: rode os checks 1–4 da T12 (docs/PLAN.md) em `HEAD` antes de todo push. Nunca mude a visibilidade, nunca publique release, pacote nem modelo (GitHub Releases, PyPI, Hugging Face).
+  ```
+  (f) replaces the **Out of scope** line `- Making the repo public, releases and packages.`:
+  ```markdown
+  - Releases, packages and model uploads (Hugging Face). The owner made the repo public on 2026-11-29, outside this plan.
+  ```
+- **Steps:**
+  1. Commit 1 (`docs(agents): ...`): item 1, only `AGENTS.md`.
+  2. Commit 2 (`docs(plan): ...`): items 2–4, only `docs/PLAN.md`.
+  3. Run the test command. Part 2 runs in a scratch repo with no git config, so it sees what anyone without a login sees. The reviewer runs check 5 on the served set and on `9e7b42c..HEAD`.
+  4. Commit 3 (`docs(plan): ...`): add a **Report** bullet to this task with each output and the state (A or B) of the served set, and tick the boxes. Only `docs/PLAN.md`.
+  5. The orchestrator pushes and checks that CI on the pushed SHA concludes `success`, as for T14: `gh run list --workflow tests.yml --branch main -L 1 --json headSha,conclusion` shows `success` for `git rev-parse origin/main`.
+  - Before every commit, `.venv/bin/python -m pytest -q` exits 0. Messages are in English, with no footer and no trailer.
+- **Two states of the served set.** The state comes from the server's answer, never from the lack of one: the fetch of `main` must work first.
+  - **A** (today): `HTTP/2.0 200 OK` for the old tip, and the fetch of it works. The sweep runs, and its only hits outside T12's allowed cases are in the footer of `89a97c0`. A5 stays open (open question 7).
+  - **B** (after GitHub Support deletes the commits): `404` or `422` for the old tip, and the fetch of it fails with `not our ref`, as for `f0eccec` today. Nothing is left to sweep. Not run: no commit has been deleted yet.
+- **Acceptance:**
+  - [ ] Items 1 and 2: line 3 of `AGENTS.md` is text (e), and the **Out of scope** line is text (f) (part 1).
+  - [ ] Items 3 and 4: the four lines end with notes (a)–(d), and no line outside T17 was added or removed (part 1).
+  - [ ] The served set is in state A or B, read from the server's answer (part 2).
+  - [ ] State A only: checks 1–3 count the same on the served set as on its rewritten twin `8cc9a6b`, check 4 counts one more, and that hit (in the message of `89a97c0`, not of `273e8f4`) and the only `committed by` line are in the footer (part 2).
+  - [ ] Check 5 (reviewer, `<list-file>`, parts 2 and 3): in state A, the served set minus the twin equals the message of `89a97c0` minus that of `273e8f4`, so every extra hit is in the footer, and the author/committer metadata gives `0`; on `9e7b42c..HEAD` it gives `0`. The report has only the counts.
+  - [ ] T17 adds no leak: on `HEAD`, checks 1–4 count the same as on `9e7b42c`, and the patches of `9e7b42c..HEAD` give `0` for each (part 3).
+  - [ ] Only `AGENTS.md` and `docs/PLAN.md` changed, no message has a footer or a trailer, and `.venv/bin/python -m pytest -q` exits 0 (part 3).
+- **Test command** (from the repo root; expected output after `#`). For checks 1–4, set `P` to each pattern of T12 in turn, as T16 step 4 did: check 2 joins its four prefixes with `|`, check 3 joins its six patterns with `|`, and check 4 is the pattern in T12's check-4 report line.
+  ```
+  # part 1: texts
+  sec() { sed -n "/^## $1\./,/^## /p" docs/PLAN.md; }
+  grep -c 'Repo PRIVADO' AGENTS.md                                                        # 0
+  sed -n 3p AGENTS.md | grep -c '^- Repo PÚBLICO (decisão do dono, 2026-11-29)\. .*em `HEAD` antes de todo push\. .*Hugging Face)\.$'   # 1
+  git diff --numstat 9e7b42c HEAD -- AGENTS.md                                            # 1, 1, AGENTS.md
+  sed -n '/^## Out of scope/,$p' docs/PLAN.md | grep -c 'Making the repo public'           # 0
+  sed -n '/^## Out of scope/,$p' docs/PLAN.md | grep -c '^- Releases, packages and model uploads (Hugging Face)\. The owner made the repo public on 2026-11-29, outside this plan\.$'   # 1
+  grep -c '^- \*\*A5\.\*\* The leak sweep is clean\. (2026-11-29: .* See T17 and open question 7\.)$' docs/PLAN.md   # 1
+  sec D1 | grep -c 'on `origin/main`\. (2026-11-29: this check reads only `origin/main`\. .*see T17\.)$'   # 1
+  sec T12 | grep -c '`git ls-remote origin`)\. Since the repo became public (2026-11-29), .*T17 has the command\.$'   # 1
+  sec T13 | grep -c '^  - \[x\] A5: .*(2026-11-29: this covers `origin/main` only\. T17 sweeps the commits that GitHub still serves by SHA\.)$'   # 1
+  sed '/^## T17\./,/^## Out of scope/{/^## Out of scope/!d}' docs/PLAN.md | wc -l          # 921
+  # part 2: what GitHub serves outside origin/main
+  R=$(gh repo view --json nameWithOwner -q .nameWithOwner); U="$(gh repo view --json url -q .url).git"
+  OLD=$(gh api "repos/$R/activity?per_page=100" --paginate \
+    -q '.[] | select(.activity_type=="force_push" or .activity_type=="branch_deletion") | .before' | sort -u)
+  echo "$OLD" | cut -c1-7 | paste -sd' '                       # fe832d2 (any other answer: stop and replan)
+  gh api -i "repos/$R/commits/$OLD" 2>&1 | head -1             # A: HTTP/2.0 200 OK; B: HTTP/2.0 404 or 422
+  A=$(mktemp -d); g() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -C "$A" "$@"; }
+  g init -q --bare && g fetch -q "$U" refs/heads/main:refs/heads/main && echo main ok   # main ok (else stop: no answer is not state B)
+  g fetch -q "$U" $OLD 2>&1 | grep -c 'not our ref'            # A: 0; B: 1, and B stops here
+  g rev-list $OLD --not main | wc -l                           # 20
+  g rev-list --max-parents=0 $OLD | cut -c1-7                  # 89a97c0
+  diff <(g log --format='%T %s %an %ae %ad %cn %ce %cd' $OLD) <(g log --format='%T %s %an %ae %ad %cn %ce %cd' 8cc9a6b) && echo same   # same
+  echo $(g log $OLD --not main -p --format='%H%n%B' | grep -cE -e "$P") $(g log 8cc9a6b -p --format='%H%n%B' | grep -cE -e "$P") $(g log -1 --format=%B 89a97c0 | grep -cE -e "$P") $(g log -1 --format=%B 273e8f4 | grep -cE -e "$P")   # check 1: 0 0 0 0; 2: 11 11 0 0; 3: 2 2 0 0; 4: 20 19 1 0
+  g log $OLD --not main --format=%B | grep -ci 'committed by'                     # 1
+  g log -i --grep='committed by' --format=%h $OLD --not main                      # 89a97c0
+  g log $OLD --not main --format='%(trailers)' | grep -c .                        # 0
+  g log $OLD --not main --format='%ae%n%ce' | grep -vc 'users\.noreply\.github\.com$'   # 0
+  echo $(g log $OLD --not main -p --format='%H%n%B' | grep -cFi -f <list-file>) $(g log 8cc9a6b -p --format='%H%n%B' | grep -cFi -f <list-file>) $(g log -1 --format=%B 89a97c0 | grep -cFi -f <list-file>) $(g log -1 --format=%B 273e8f4 | grep -cFi -f <list-file>)   # check 5, reviewer only: first minus second = third minus fourth
+  g log $OLD --not main --format='%H|%an|%ae|%cn|%ce' | grep -cFi -f <list-file>   # check 5, reviewer only: 0
+  rm -rf "$A"
+  # part 3: T17 adds no leak and touches only two files
+  echo $(git grep -nIE -e "$P" HEAD | wc -l) $(git grep -nIE -e "$P" 9e7b42c | wc -l) $(git log 9e7b42c..HEAD -p --format='%H%n%B' | grep -cE -e "$P")   # check 1: 0 0 0; 2: 6 6 0; 3: 2 2 0; 4: 27 27 0
+  git log 9e7b42c..HEAD -p --format='%H%n%B' | grep -cFi -f <list-file>        # check 5, reviewer only: 0
+  git diff --name-only 9e7b42c HEAD | paste -sd' '                                # AGENTS.md docs/PLAN.md
+  git log 9e7b42c..HEAD --format=%B | grep -ci 'committed by'                     # 0
+  git log 9e7b42c..HEAD --format='%(trailers)' | grep -c .                        # 0
+  .venv/bin/python -m pytest -q                                                   # exit 0
+  ```
+  The planner ran this block on 2026-11-29 on the local development VM, in a scratch clone: the planner's commit on top of `9e7b42c`, then stand-ins for commits 1–3 made from texts (a)–(f), and it printed every expected value of state A. Check 5 ran only with a stand-in list of harmless words, to check the syntax: the real list was not run. Before commits 1–3, part 1 printed `1`, `0`, nothing, `1`, `0`, `0`, `0`, `0`, `0`, `921`, part 2 printed the same values, and part 3 printed the same counts and only `docs/PLAN.md`.
+- **Not in scope:**
+  - deleting the 20 commits: asking GitHub Support, accepting the footer, or deleting and re-creating the repo are the owner's call (open question 7). Re-creating the repo also loses the CI run ids that this plan cites;
+  - publishing a model, a release or a package (Hugging Face, PyPI, GitHub Releases);
+  - removing the SHAs from before D1 from this plan (lines 3, 81, 87, 92 and 899 of `docs/PLAN.md` at `9e7b42c`): they stay in the history of `origin/main`, so removing them hides nothing, and D1 and T16 keep them on purpose;
+  - `README.md:37` (`git clone <this repo>`): the real URL has the owner's handle, which AGENTS.md line 4 and T12 check 4 forbid;
+  - `RESULTS.md:28` ("The word itself is not published"): still true;
+  - line 1 of `docs/PLAN.md` ("ready to publish") and T12's goal (line 537 at `9e7b42c`, "what would be published"): dated, not false;
+  - rerunning T13 or unticking its boxes: note (d) says what changed.
+- **Gate:** none. The push is the orchestrator's call. The owner's choice (open question 7) does not block T17.
+- **Depends on:** T16
+
 ## Out of scope
 
 - Improving recall or false alarms: no re-tuning, new augmentation, voice conversion or k-of-n rule.
@@ -916,3 +1035,4 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 4. **First-word provenance (resolved 2026-11-28):** the numbers in RESULTS.md stay "machine not recorded". T11 adds no command or date that is not already in the file.
 5. **Private term list for T12 (resolved 2026-11-28):** the orchestrator already has it and gives it only to the reviewer, who runs check 5. It never goes into the repo, and T12 does not wait for the owner.
 6. **`embedding_model` licence (resolved 2026-11-28):** the orchestrator showed the owner the upstream sentence (`README.md:278` at `368c037`: "All of the included pre-trained models are licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International license..."), said that this licence does not allow commercial use, and said that the text would record a decision of the owner, not an upstream licence. Then it asked: "o `embedding_model` do openWakeWord pode mesmo ter uso comercial?" The owner answered "embedding ok". T15 records commercial use of `embedding_model` as the owner's decision, next to the upstream quotes, which stay as they are.
+7. **Commits from before D1 that GitHub still serves (open, owner, 2026-11-29):** GitHub still serves by SHA, without login, the 20 commits of the old chain (root `89a97c0`, tip `fe832d2`), and the last line of the root's message is the footer that D1 removed. A force-push cannot remove them. The owner chooses: (a) ask GitHub Support to delete the unreachable commits and their cached views, or (b) accept the footer. Deleting and re-creating the repo also removes them, but it loses the CI run ids that this plan cites. After (a), part 2 of T17's test command shows state B, and A5 can close. After (b), it keeps showing state A, and the footer becomes an allowed case by the owner's decision. T17 does not wait for this answer.
