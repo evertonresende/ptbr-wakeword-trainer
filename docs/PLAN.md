@@ -1016,6 +1016,109 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
   .venv/bin/python -m pytest -q                                                   # exit 0
   ```
   The planner ran this block on 2026-11-29 on the local development VM, in a scratch clone: the planner's commit on top of `9e7b42c`, then stand-ins for commits 1–3 made from texts (a)–(f), and it printed every expected value of state A. Check 5 ran only with a stand-in list of harmless words, to check the syntax: the real list was not run. Before commits 1–3, part 1 printed `1`, `0`, nothing, `1`, `0`, `0`, `0`, `0`, `0`, `921`, part 2 printed the same values, and part 3 printed the same counts and only `docs/PLAN.md`.
+- **Closing (planner, 2026-11-29, after review round 3).** Three implementer → reviewer rounds returned CHANGES, so the planner replans the close, as for T15. The round-3 reviewer reported that the delivery is right (the texts match byte for byte, the arithmetic reproduces, the sweep is clean, check 5 passed and the tests pass). Every finding of the three rounds is in T17's own lines, none in the texts (a)–(f) that it pastes. Round 4 replaces five lines above this bullet, one for one, so lines 1–1018 keep their numbers, and it changes nothing outside T17.
+  - **In:**
+    1. Round 3, finding 1: line 989 is in part 1 (texts), and line 960 lists it among the checks of the texts. But its `!d` deletes T17 and counts the rest of the file, so it prints `921` whatever T17 says. Line 989 keeps its command and says what it counts. Line 960 quotes the command in full and gives its count on `9e7b42c`.
+    2. Round 3, finding 2: lines 920 and 967 tie `not our ref` to `f0eccec`. For that 7-character SHA, git prints `couldn't find remote ref`; it prints `not our ref` for the full SHA, `f0eccec800c8be97a4d62196d6c123f03dbcfa76`. Both lines now use the full SHA and name the other message.
+    3. Round 3, finding 3: line 915 says that the views answer HTTP 200, but the archive host answers `302` first and `200` only after the redirect. The line now says "after any redirect (`curl -L`)".
+  - **Out:** the rest of T17, which passed rounds 1–3; `AGENTS.md`; everything outside T17.
+  - **New lines, word for word.** Each block is one whole line of this file, without the two-space indent of this list. Block `fix-<n>` replaces line `<n>`. The new facts in them come from the closing check below, which the planner ran on 2026-11-29 on the local development VM.
+  ```text fix-915
+      - GitHub still serves by SHA, without login, the chain from before the D1 force-push: 20 commits, root `89a97c0`, tip `fe832d2`. The API, the `.patch` and HTML pages, and the raw-file and archive hosts answer HTTP 200 after any redirect (`curl -L`; the archive host answers `302` first, as the closing check below shows), and an anonymous `git fetch` of the whole chain works. `750d373` and `f0eccec` answer 404 or 422. The repo's activity shows the force-push at 2026-11-28T02:29:44Z (`fe832d2` → `7d04900`).
+  ```
+  ```text fix-920
+    - Checked by the planner (2026-11-29, local development VM, on `9e7b42c`): the activity API lists one `force_push` (2026-11-28T02:29:44Z, `fe832d2` → `7d04900`) and no `branch_deletion`. `git rev-list --count origin/main` prints `52`, and its 52 commits have `0` non-noreply addresses, `0` `committed by` lines and `0` trailers. With no git config at all, a fetch of that SHA into an empty scratch repo gets 20 commits with root `89a97c0`. `gh api -i repos/$R/commits/<sha>` answers `HTTP/2.0 200 OK` for `fe832d2` and `HTTP/2.0 422 Unprocessable Entity` for `f0eccec` and `750d373`. The same fetch fails with `not our ref` for `f0eccec800c8be97a4d62196d6c123f03dbcfa76`, and with `couldn't find remote ref` for the 7-character `f0eccec` (the closing check below).
+  ```
+  ```text fix-960
+    - **Part 1 (texts), commit 1 in the tree:** `grep -c 'Repo PRIVADO' AGENTS.md` → `0`; the `sed -n 3p` check → `1`; `git diff --numstat 9e7b42c HEAD -- AGENTS.md` → `1 1 AGENTS.md`; the **Out of scope** hits → `0` and `1`; notes (a), (b), (c), (d) → `1` each. Every expected value. The last line of part 1 does not check the texts: `sed '/^## T17\./,/^## Out of scope/{/^## Out of scope/!d}' docs/PLAN.md | wc -l` deletes T17 and counts the lines outside it, so it prints `921` whatever T17 says. On `9e7b42c`, which has no T17, it prints `918`.
+  ```
+  ```text fix-967
+    - **B** (after GitHub Support deletes the commits): `404` or `422` for the old tip, and the fetch of it fails with `not our ref`, as for `f0eccec800c8be97a4d62196d6c123f03dbcfa76` today. That message comes with the full SHA, as `$OLD` is; with the 7-character `f0eccec`, git prints `couldn't find remote ref` instead. Nothing is left to sweep. Not run: no commit has been deleted yet.
+  ```
+  ```text fix-989
+    sed '/^## T17\./,/^## Out of scope/{/^## Out of scope/!d}' docs/PLAN.md | wc -l          # 921: the lines outside T17, not a check of its text
+  ```
+  - **Step 1, the edit.** Run it from the repo root, on a clean tree, with `HEAD` on the planner's commit `docs(plan): replan T17's close after review round 3`. It stops if any of the five lines differs from the same line of `9bfdb13`, replaces only those five lines, and prints `5 5 docs/PLAN.md`. It does not commit.
+  ```
+  (
+  set -eu
+  cd "$(git rev-parse --show-toplevel)"
+  test -z "$(git status --porcelain)"
+  test "$(git log -1 --format=%s)" = "docs(plan): replan T17's close after review round 3"
+  L='915p;920p;960p;967p;989p'
+  cmp <(sed -n "$L" docs/PLAN.md) <(git show 9bfdb13:docs/PLAN.md | sed -n "$L")
+  M=$(mktemp -d); trap 'rm -rf "$M"' EXIT
+  msg() { awk -v k="$1" '$0 == "  ```text " k {f=1; next} f && $0 == "  ```" {exit} f {sub(/^  /, ""); print}' docs/PLAN.md; }
+  for n in 915 920 960 967 989; do msg fix-$n > "$M/$n"; test "$(wc -l < "$M/$n")" -eq 1; done
+  awk -v d="$M" '{ f = d "/" FNR; if ((getline l < f) > 0) print l; else print }' docs/PLAN.md > "$M/new"
+  cp "$M/new" docs/PLAN.md
+  git diff --numstat
+  )
+  ```
+  - **Step 2, commit C.** Only `docs/PLAN.md`. Tick the box below (`- [ ]` → `- [x]`) and add one line right under it, indented four spaces, with the date of the run:
+  ```text
+  - **Run** (<date>, local development VM, on commit C): the closing check printed every expected value; check 5 is the reviewer's.
+  ```
+  Run `.venv/bin/python -m pytest -q` (exit 0), then commit with this message, which has no footer and no trailer:
+  ```text close-t17
+  docs(plan): fix T17's record after review round 3
+
+  Line 989 and the part 1 report counted the lines outside T17 among the
+  checks of T17's texts. Both now say what the count measures, and the
+  report quotes the command in full.
+
+  Lines 920 and 967 now tie `not our ref` to the full SHA of `f0eccec`.
+  With the 7-character SHA, git prints `couldn't find remote ref`.
+
+  Line 915 now says that the views answer 200 after any redirect, since
+  the archive host answers 302 first.
+  ```
+  ```
+  msg() { awk -v k="$1" '$0 == "  ```text " k {f=1; next} f && $0 == "  ```" {exit} f {sub(/^  /, ""); print}' docs/PLAN.md; }
+  git add docs/PLAN.md && git commit -q -F <(msg close-t17)
+  ```
+  Then run the closing check on `HEAD`. If a line does not print its expected value because of commit C's own edit, fix that edit, `git add docs/PLAN.md`, run pytest again and `git commit --amend --no-edit` (commit C is local only). For any other cause, stop and return it to the orchestrator as a BLOQUEIO. Do not push.
+  - **Review scope of round 4:** the planner's commit, commit C, their messages and the closing check. A finding is CHANGES only if it shows one of these: (1) a statement in those two commits is false; (2) a line of the closing check does not print its expected value on the final `HEAD`; (3) a box of T17 is not met; (4) a leak (checks 1–5). Anything else is an observation, not CHANGES: wording, style, or a true statement that could be more precise. The rest of T17 passed rounds 1–3 and is not reviewed again: a new finding there is an observation, not CHANGES, unless it shows that something is false.
+  - **Acceptance:**
+    - [ ] The closing check below prints every expected value: run by the implementer on commit C, and by the reviewer on the final `HEAD`.
+  - **Closing check** (from the repo root, on `HEAD` after commit C; expected output after `#`; the GitHub answers are those of state A):
+  ```
+  OUT='/^## T17\./,/^## Out of scope/{/^## Out of scope/!d}'
+  msg() { awk -v k="$1" '$0 == "  ```text " k {f=1; next} f && $0 == "  ```" {exit} f {sub(/^  /, ""); print}' docs/PLAN.md; }
+  PL=$(git rev-list --reverse 9bfdb13..HEAD | head -1)
+  # round 4 changes only the five lines, the box and the Run line, all inside T17
+  git log --reverse --format=%s 9bfdb13..HEAD | paste -sd'|'           # docs(plan): replan T17's close after review round 3|docs(plan): fix T17's record after review round 3
+  git diff --name-only 9bfdb13 HEAD                                    # docs/PLAN.md
+  diff <(git show 9bfdb13:docs/PLAN.md | sed "$OUT") <(sed "$OUT" docs/PLAN.md) && echo same   # same
+  git diff --numstat "$PL" HEAD                                        # 7 6 docs/PLAN.md
+  for n in 915 920 960 967 989; do sed -n "${n}p" docs/PLAN.md | cmp -s - <(msg fix-$n) && echo $n; done | paste -sd' '   # 915 920 960 967 989
+  git log 9bfdb13..HEAD --format='%ae%n%ce' | grep -vc 'users\.noreply\.github\.com$'   # 0
+  git log 9bfdb13..HEAD --format=%B | grep -ci 'committed by'          # 0
+  git log 9bfdb13..HEAD --format='%(trailers)' | grep -c .             # 0
+  # finding 1: the count of line 989 does not depend on T17
+  sed "$OUT" docs/PLAN.md | wc -l                                      # 921
+  sed '/^## T17\./a x' docs/PLAN.md | sed "$OUT" | wc -l               # 921
+  git show 9e7b42c:docs/PLAN.md | grep -c '^## T17\.'                  # 0
+  git show 9e7b42c:docs/PLAN.md | sed "$OUT" | wc -l                   # 918
+  # findings 2 and 3: what GitHub answers
+  R=$(gh repo view --json nameWithOwner -q .nameWithOwner); W=$(gh repo view --json url -q .url); U="$W.git"
+  OLD=$(gh api "repos/$R/activity?per_page=100" --paginate \
+    -q '.[] | select(.activity_type=="force_push" or .activity_type=="branch_deletion") | .before' | sort -u)
+  echo "$OLD"                                                          # fe832d2e1f19be83a9fd00d7e4a2b99f8b2854a3
+  gh api -i "repos/$R/commits/$OLD" 2>&1 | head -1                     # HTTP/2.0 200 OK
+  for u in "$W/commit/$OLD" "$W/commit/$OLD.patch" "$(echo "$W" | sed 's/github/raw.githubusercontent/')/$OLD/README.md" "$W/archive/$OLD.tar.gz"; do
+    curl -sL -o /dev/null -w '%{http_code}\n' "$u"; done | paste -sd' '   # 200 200 200 200
+  curl -s -o /dev/null -w '%{http_code}\n' "$W/archive/$OLD.tar.gz"   # 302
+  A=$(mktemp -d); g() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -C "$A" "$@"; }
+  g init -q --bare && g fetch -q "$U" refs/heads/main:refs/heads/main && echo main ok   # main ok
+  g fetch -q "$U" f0eccec800c8be97a4d62196d6c123f03dbcfa76 2>&1 | grep -c 'not our ref'   # 1
+  g fetch -q "$U" f0eccec 2>&1 | grep -c "couldn't find remote ref"                       # 1
+  rm -rf "$A"
+  # no leak, and the tests: part 3 of the test command above (lines 1011–1016, with `P` set as line 976 says) prints its expected values; then
+  git log 9e7b42c..HEAD -p --format='%H%n%B' | grep -cFi -f <list-file>   # check 5, reviewer only: 0
+  .venv/bin/python -m pytest -q                                        # exit 0
+  ```
+  On 2026-11-29, on the local development VM, the planner ran this in a scratch clone, with this text committed on top of `9bfdb13`: step 1 printed `5 5 docs/PLAN.md`, a stand-in for commit C made as step 2 says gave `7 6 docs/PLAN.md` and `42 passed`, and then the closing check and parts 1 and 3 of the test command printed every expected value. Check 5 ran only with a stand-in list of harmless words, to check the syntax: the real list was not run. With one of the five lines changed, step 1 stopped at its `cmp` and left the tree clean.
 - **Not in scope:**
   - deleting the 20 commits: asking GitHub Support, accepting the footer, or deleting and re-creating the repo are the owner's call (open question 7). Re-creating the repo also loses the CI run ids that this plan cites;
   - publishing a model, a release or a package (Hugging Face, PyPI, GitHub Releases);
