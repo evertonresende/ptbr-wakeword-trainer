@@ -955,18 +955,24 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
   3. Run the test command. Part 2 runs in a scratch repo with no git config, so it sees what anyone without a login sees. The reviewer runs check 5 on the served set and on `9e7b42c..HEAD`.
   4. Commit 3 (`docs(plan): ...`): add a **Report** bullet to this task with each output and the state (A or B) of the served set, and tick the boxes. Only `docs/PLAN.md`.
   5. The orchestrator pushes and checks that CI on the pushed SHA concludes `success`, as for T14: `gh run list --workflow tests.yml --branch main -L 1 --json headSha,conclusion` shows `success` for `git rev-parse origin/main`.
-  - Before every commit, `.venv/bin/python -m pytest -q` exits 0. Messages are in English, with no footer and no trailer.
+   - Before every commit, `.venv/bin/python -m pytest -q` exits 0. Messages are in English, with no footer and no trailer.
+- **Report (2026-11-29, run by the implementation sub-agent on the local development VM, Python 3.12.3, pytest 9.2.0).** The served set is in **state A**.
+  - **Part 1 (texts), commit 1 in the tree:** `grep -c 'Repo PRIVADO' AGENTS.md` → `0`; the `sed -n 3p` check → `1`; `git diff --numstat 9e7b42c HEAD -- AGENTS.md` → `1 1 AGENTS.md`; the **Out of scope** hits → `0` and `1`; notes (a), (b), (c), (d) → `1` each; `sed '/^## T17\./,/^## Out of scope/...' | wc -l` → `921`. Every expected value.
+  - **Part 1 after commit 2:** `git diff --numstat 9e7b42c HEAD -- docs/PLAN.md` → `121 1 docs/PLAN.md`; the hunks are `@@ -39 +39 @@`, `@@ -50,0 +51 @@`, `@@ -71,0 +73 @@`, `@@ -904,0 +907,117 @@` and `@@ -918,0 +1038 @@`, so only the named lines changed and this record added lines.
+  - **Part 2 (served set).** `gh api repos/$R/activity` lists one `force_push` (`refs/heads/main`, 2026-11-28T02:29:44Z, `before` `fe832d2e1f19be83a9fd00d7e4a2b99f8b2854a3`), so `OLD` is `fe832d2`. `gh api -i repos/$R/commits/$OLD` → `HTTP/2.0 200 OK`, and the anonymous fetch of `$OLD` works (`not our ref` → `0`), so the state is **A**. `g rev-list $OLD --not main | wc -l` → `20`; the root is `89a97c0`; the metadata diff against the rewritten twin `8cc9a6b` → `same`. Checks 1–4 on `(served, twin, 89a97c0, 273e8f4)`: `0 0 0 0`, `11 11 0 0`, `2 2 0 0`, `20 19 1 0`. `grep -ci 'committed by'` → `1`, and `git log -i --grep` names only `89a97c0`. Trailers → `0`; non-noreply addresses → `0`. The one extra check-4 hit is the footer that D1 removed, the last line of the message of `89a97c0` and absent from `273e8f4`; it is a person's name with two profile links, so it is not quoted here.
+  - **Part 3 (T17 adds no leak), after commit 2:** checks 1–4 on `(HEAD, 9e7b42c, patches 9e7b42c..HEAD)` → `0 0 0`, `6 6 0`, `2 2 0`, `27 27 0`; `git diff --name-only 9e7b42c HEAD` → `AGENTS.md docs/PLAN.md`; `committed by` → `0`; trailers → `0`; `.venv/bin/python -m pytest -q` → `42 passed in 5.36s`.
+  - **Check 5:** not run here. Its private term list is the reviewer's and never enters the repo; this sub-agent skipped it on the orchestrator's instruction, and the reviewer runs it on the served set and on `9e7b42c..HEAD`.
 - **Two states of the served set.** The state comes from the server's answer, never from the lack of one: the fetch of `main` must work first.
   - **A** (today): `HTTP/2.0 200 OK` for the old tip, and the fetch of it works. The sweep runs, and its only hits outside T12's allowed cases are in the footer of `89a97c0`. A5 stays open (open question 7).
   - **B** (after GitHub Support deletes the commits): `404` or `422` for the old tip, and the fetch of it fails with `not our ref`, as for `f0eccec` today. Nothing is left to sweep. Not run: no commit has been deleted yet.
 - **Acceptance:**
-  - [ ] Items 1 and 2: line 3 of `AGENTS.md` is text (e), and the **Out of scope** line is text (f) (part 1).
-  - [ ] Items 3 and 4: the four lines end with notes (a)–(d), and no line outside T17 was added or removed (part 1).
-  - [ ] The served set is in state A or B, read from the server's answer (part 2).
-  - [ ] State A only: checks 1–3 count the same on the served set as on its rewritten twin `8cc9a6b`, check 4 counts one more, and that hit (in the message of `89a97c0`, not of `273e8f4`) and the only `committed by` line are in the footer (part 2).
+  - [x] Items 1 and 2: line 3 of `AGENTS.md` is text (e), and the **Out of scope** line is text (f) (part 1).
+  - [x] Items 3 and 4: the four lines end with notes (a)–(d), and no line outside T17 was added or removed (part 1).
+  - [x] The served set is in state A or B, read from the server's answer (part 2).
+  - [x] State A only: checks 1–3 count the same on the served set as on its rewritten twin `8cc9a6b`, check 4 counts one more, and that hit (in the message of `89a97c0`, not of `273e8f4`) and the only `committed by` line are in the footer (part 2).
   - [ ] Check 5 (reviewer, `<list-file>`, parts 2 and 3): in state A, the served set minus the twin equals the message of `89a97c0` minus that of `273e8f4`, so every extra hit is in the footer, and the author/committer metadata gives `0`; on `9e7b42c..HEAD` it gives `0`. The report has only the counts.
-  - [ ] T17 adds no leak: on `HEAD`, checks 1–4 count the same as on `9e7b42c`, and the patches of `9e7b42c..HEAD` give `0` for each (part 3).
-  - [ ] Only `AGENTS.md` and `docs/PLAN.md` changed, no message has a footer or a trailer, and `.venv/bin/python -m pytest -q` exits 0 (part 3).
+  - [x] T17 adds no leak: on `HEAD`, checks 1–4 count the same as on `9e7b42c`, and the patches of `9e7b42c..HEAD` give `0` for each (part 3).
+  - [x] Only `AGENTS.md` and `docs/PLAN.md` changed, no message has a footer or a trailer, and `.venv/bin/python -m pytest -q` exits 0 (part 3).
 - **Test command** (from the repo root; expected output after `#`). For checks 1–4, set `P` to each pattern of T12 in turn, as T16 step 4 did: check 2 joins its four prefixes with `|`, check 3 joins its six patterns with `|`, and check 4 is the pattern in T12's check-4 report line.
   ```
   # part 1: texts
