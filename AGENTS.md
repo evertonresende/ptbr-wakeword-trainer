@@ -1,6 +1,6 @@
 # Regras
 
-- Repo PRIVADO. Nunca mude a visibilidade, nunca publique release nem pacote.
+- Repo PÚBLICO (decisão do dono, 2026-11-29). Tudo que vai no push fica público: rode os checks 1–4 da T12 (docs/PLAN.md) em `HEAD` antes de todo push. Nunca mude a visibilidade, nunca publique release, pacote nem modelo (GitHub Releases, PyPI, Hugging Face).
 - Nenhum nome de empresa, produto, cliente, pessoa, e-mail ou caminho de máquina em código, docs ou commits. Exemplos só genéricos.
 - Python primeiro (3.11+; o Colab usa 3.13). Licença Apache 2.0. Siga o idioma que o repo já usa.
 - Máquina local compartilhada: 16 GB para várias sessões, sem AVX, e o systemd-oomd mata quem estoura.
