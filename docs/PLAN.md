@@ -8,7 +8,7 @@ Rules for every task: [AGENTS.md](../AGENTS.md). This plan was written on 2026-1
 - **A2.** `colab/run_all.sh` ran from start to end on Colab with `words/jabuti.json` (`stage.txt` ends in `ALLDONE`). `RESULTS.md` has a "jabuti" section with the official result (recall, FA/h, hard negatives), whatever it is.
 - **A3.** `export_tflite.py mel`, `head` and `check` ran on the jabuti model (Colab, CPU with AVX). The README gives the maximum difference measured and says whether the triggers match.
 - **A4.** README and RESULTS claim nothing that did not run. The "not run" notes are up to date.
-- **A5.** The leak sweep is clean.
+- **A5.** The leak sweep is clean. (2026-11-29: the repo is public now. A5 holds for `origin/main` (T13), but not yet for all that GitHub serves: it still serves by SHA the 20 commits from before D1, and their root `89a97c0` still has the footer that D1 removed. See T17 and open question 7.)
 
 ## Gates
 
@@ -91,7 +91,7 @@ Effort is implementation time. For GPU tasks it is the runner's work. The wall-c
 - **Files:** none, or the history if option 2 is chosen.
 - **Acceptance:**
   - [x] The owner chose option 1 or 2, and the choice is written in the task report (option 2).
-  - [x] If option 2: `git log origin/main --format=%B | grep -ci "committed by"` prints `0`, and every agent re-synced before pushing again. The force-push was done with `--force-with-lease=main:fe832d2` on 2026-11-28, so `origin/main` moved from `fe832d2` to `7d04900`; after `git fetch origin` the check prints `0` on `origin/main`.
+  - [x] If option 2: `git log origin/main --format=%B | grep -ci "committed by"` prints `0`, and every agent re-synced before pushing again. The force-push was done with `--force-with-lease=main:fe832d2` on 2026-11-28, so `origin/main` moved from `fe832d2` to `7d04900`; after `git fetch origin` the check prints `0` on `origin/main`. (2026-11-29: this check reads only `origin/main`. GitHub still serves the old root `89a97c0` by SHA, with the footer: see T17.)
 - **Test command:** `git log origin/main --format=%B`
 - **Gate:** DONO. A force-push is the owner's call, never an agent's.
 - **Depends on:** —
@@ -549,7 +549,7 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 - **Files:** none, unless a hit must be fixed (then the file with the hit). The private term list never enters the repo.
 - **Scope:**
   - the tracked files of the last commit;
-  - every commit message and patch reachable from `origin/main` (and from any other ref in `git ls-remote origin`).
+  - every commit message and patch reachable from `origin/main` (and from any other ref in `git ls-remote origin`). Since the repo became public (2026-11-29), also every commit that GitHub still serves by SHA after a force-push or a branch deletion; T17 has the command.
   - Local-only refs are out of scope.
 - **Checks:**
   1. E-mail addresses: `[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`.
@@ -583,7 +583,7 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
   - [x] A2: `tail -1 results/jabuti/stage.txt` ends with `ALLDONE`, and `grep -n "^## jabuti" RESULTS.md` finds the section. Output: `06:41:01 ALLDONE` and `5:## jabuti`.
   - [x] A3: the README has the jabuti export numbers and the trigger answer (T10). Output: `sed -n '93,98p' README.md` prints the four measures (`1.5258789e-05`, `3.4332275e-05`, `0.9984748` on both sides, `1.1414289474487305e-05`) and, at threshold `0.995` and patience `3`, "both sides trigger at `[53.76, 60.72, 64.16, 67.52]` s: the triggers match".
   - [x] A4: T11's report is done, and nothing changed in README/RESULTS after it, except T12 fixes and T15's licence lines (`README.md:137`, `RESULTS.md:91`). T12 fixed nothing, and `36d2cdd` is the last commit before T15 that touches either file, so `git diff -U0 36d2cdd HEAD -- README.md RESULTS.md | grep -o '^@@ [^@]*@@'` prints only `@@ -137 +137 @@` and `@@ -91 +91 @@`. These two lines state the owner's licence decision of 2026-11-28 (T15, answers 1 and 2), not something that ran and not an upstream licence, so T11's claims audit does not cover them, and A4 does not ask for a run behind them. `sed -n 137p README.md | grep -c "the owner's decision (2026-11-28), not an upstream licence"` and the same `grep` on `sed -n 91p RESULTS.md` print `1` each. Output on 2026-11-29: the diff printed exactly those two hunks, and both `grep -c` lines printed `1`.
-  - [x] A5: T12's report is all zeros, T16's rerun of checks 1–4 on `origin/main` finds nothing outside the allowed cases, and the reviewer ran check 5 again on the commits after `36d2cdd`. T12's five checks are all zeros; T16's rerun on `a487097` gave the counts in T16 step 4, with no hit outside the allowed cases. Check 5 is not run here: its private term list is the reviewer's and never enters the repo, so that part of A5 is the reviewer's report.
+  - [x] A5: T12's report is all zeros, T16's rerun of checks 1–4 on `origin/main` finds nothing outside the allowed cases, and the reviewer ran check 5 again on the commits after `36d2cdd`. T12's five checks are all zeros; T16's rerun on `a487097` gave the counts in T16 step 4, with no hit outside the allowed cases. Check 5 is not run here: its private term list is the reviewer's and never enters the repo, so that part of A5 is the reviewer's report. (2026-11-29: this covers `origin/main` only. T17 sweeps the commits that GitHub still serves by SHA.)
 - **Test command:** the commands above.
 - **Who runs it:** T16, as its last step.
 - **Gate:** none. The push before it is the orchestrator's call.
@@ -1025,7 +1025,7 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 
 - Improving recall or false alarms: no re-tuning, new augmentation, voice conversion or k-of-n rule.
 - Real recordings of people. No real person's audio enters the repo.
-- Making the repo public, releases and packages.
+- Releases, packages and model uploads (Hugging Face). The owner made the repo public on 2026-11-29, outside this plan.
 
 ## Open questions for the orchestrator
 
