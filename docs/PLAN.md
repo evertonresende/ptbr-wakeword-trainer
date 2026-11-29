@@ -36,7 +36,7 @@ T03 run_all tested ─> T04 run record ─> T05 check audio + triggers ─┤
                                                                     v
                     T06 smoke (GPU) ─> T07 full run (GPU) ─┬─> T08 export (GPU) ─> T10 README export
                                                            └─> T09 RESULTS jabuti
-                    T09 + T10 + T14 ─> T11 claims audit ─> T12 leak sweep ─> T15 base-model licence ─> T16 clean-up + CI ─> T13 final check ─> T17 public repo
+                    T09 + T10 + T14 ─> T11 claims audit ─> T12 leak sweep ─> T15 base-model licence ─> T16 clean-up + CI ─> T13 final check ─> T17 public repo ─> T18 pre-D1 footer
 T04 ─> T14 run-record hygiene ─> T11
 ```
 
@@ -49,6 +49,7 @@ T04 ─> T14 run-record hygiene ─> T11
 | 5 | T11, T12 | no |
 | 6 | T15, then T16 (T16 ends with T13) | no (T13's evidence must cover T15's edits) |
 | 7 | T17 | no (after T13) |
+| 8 | T18 | no (after T17) |
 | any time before T11 | T14 | yes, but not at the same time as T10 (both edit `README.md`) |
 
 | Id | Title | Gate | Depends on | Effort |
@@ -71,6 +72,7 @@ T04 ─> T14 run-record hygiene ─> T11
 | T15 | Licence of the openWakeWord base models | none | T12 | 0.5 h |
 | T16 | Clean-up: plan records, CI actions, then T13 | none | T15 | 1 h, plus waiting for CI |
 | T17 | Public repo: fix the texts and the leak criterion | none | T16 | 1 h |
+| T18 | Commits from before D1: accept the footer | none | T17 | 0.5 h |
 
 Effort is implementation time. For GPU tasks it is the runner's work. The wall-clock time of `run_all.sh` was not measured when this plan was written; T06 and T07 have run it from start to end since, and their `stage.txt` gives the times.
 
@@ -1130,6 +1132,125 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
   - rerunning T13 or unticking its boxes: note (d) says what changed.
 - **Gate:** none. The push is the orchestrator's call. The owner's choice (open question 7) does not block T17.
 - **Depends on:** T16
+
+## T18. Commits from before D1: accept the footer
+
+- **Goal:** close open question 7 with what GitHub offers this account, and record how A5 stands.
+- **Facts (2026-11-29):**
+  - Reported by the orchestrator, not checked by the planner (the ticket is in the owner's support account, and `gh api user -q .plan.name` printed nothing): the owner opened a GitHub Support ticket asking to delete the unreachable commits and their cached views, which is the Support option of open question 7. Support answered at 22:16 UTC the same day: dedicated support exists only on paid plans, the account is on GitHub Free, and the ticket was closed with no action.
+  - Also reported by the orchestrator: the owner's words for this question on 2026-11-29 were "só faz o recomendado" (apply the recommended option, without choosing). They authorize whatever option is recommended; the owner did not pick option 1.
+  - Official GitHub Docs pages, read by the planner on 2026-11-29. They are named here, not linked, so that T18 adds no check-4 hit:
+    1. "Removing sensitive data from a repository": after a rewrite and a force-push, old commits stay reachable "Directly via their SHA-1 hashes in cached views on GitHub". To remove cached views and garbage-collect them, the page says "Contact us through the GitHub Support portal", and it says "GitHub Support won't remove non-sensitive data". It names no self-service way.
+    2. "About GitHub Support": "If your account uses GitHub Free, you can speak to GitHub users and staff on the GitHub Community discussions for most issues, and you can contact GitHub Support to report account, security, and abuse issues."
+    3. "GitHub Private Information Removal Policy": it covers content that "should have been kept confidential" and "whose public availability poses a specific or targeted security risk". The footer is neither: its name and handle are already public in every commit (next bullet).
+    4. "GitHub General Privacy Statement": a deletion request goes by e-mail, with no plan limit. The planner's read of the page found no mention of commits, commit messages or cached views.
+    None of the four pages names a free way to delete commits that GitHub serves by SHA.
+  - What the footer adds (planner, 2026-11-29, local development VM, commands below). It is the last line of the message of `89a97c0`: a name, one link to a GitHub profile, and a tool name with one link to the tool. (T17's report calls both links profile links; one of them is the tool's.) Once accents are removed, the footer contains the author name of all 60 commits of `efcef82`, which share one identity. The profile link has the handle of the noreply address of those commits, which the repo URL also shows. The tool's host is in no file and no message of `efcef82`. So the footer adds only the accented spelling of a public name and the tool name. Commands, from the repo root; they print counts only, never the footer, the name, the handle or the host; expected output after `#`:
+  ```
+  R=$(gh repo view --json nameWithOwner -q .nameWithOwner); U="$(gh repo view --json url -q .url).git"
+  A=$(mktemp -d); g() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -C "$A" "$@"; }
+  g init -q --bare && g fetch -q "$U" refs/heads/main:refs/heads/main && g fetch -q "$U" fe832d2e1f19be83a9fd00d7e4a2b99f8b2854a3 && echo fetched   # fetched
+  F=$(g log -1 --format=%B 89a97c0 | grep -i 'committed by')
+  N=$(git log -1 --format=%an efcef82); H=$(git log -1 --format=%ae efcef82 | sed 's/^[0-9]*+//; s/[@].*//')
+  t() { iconv -f utf-8 -t ascii//TRANSLIT; }
+  T=$(printf '%s\n' "$F" | grep -oE '[a-z]+://[^ )]+' | grep -v 'github\.com' | cut -d/ -f3)
+  g log -1 --format=%B 89a97c0 | sed '/^$/d' | tail -1 | grep -ci 'committed by'   # 1: the footer is the last line
+  printf '%s\n' "$F" | grep -oE '[a-z]+://' | wc -l                                  # 2: two links
+  git rev-list --count efcef82                                                        # 60
+  git log efcef82 --format='%an|%ae|%cn|%ce' | sort -u | wc -l                        # 1: one identity
+  printf '%s\n' "$F" | grep -cF -- "$N"                                               # 0: not byte for byte
+  printf '%s\n' "$F" | t | grep -ciF -- "$(printf '%s' "$N" | t)"                     # 1: the same name once accents are removed
+  printf '%s\n' "$F" | grep -cF -- "$H"                                               # 1: the handle
+  gh repo view --json url -q .url | grep -cF -- "$H"                                  # 1
+  git grep -IF -- "$T" efcef82 | wc -l                                                # 0
+  git log efcef82 -p --format=%B | grep -cF -- "$T"                                   # 0
+  rm -rf "$A"
+  ```
+  - State A still holds: on 2026-11-29 (planner, local development VM) `gh api -i repos/$R/commits/fe832d2e1f19be83a9fd00d7e4a2b99f8b2854a3` printed `HTTP/2.0 200 OK`, and `gh api repos/$R -q .forks_count` printed `0`.
+- **Options** (planner, 2026-11-29):
+  1. **Accept the footer.** Risk: low, for the reason in the bullet above. Cost: none. Loss: none.
+  2. **Pay for a plan, then a new ticket.** Risk: Support may still refuse, since it "won't remove non-sensitive data". Cost: a paid plan. Loss: none. Only the owner can pay and open the ticket.
+  3. **Delete and re-create the repo.** Risk: destructive and cannot be undone, and the four pages do not say that it removes the cached views. Cost: a new push and new CI runs. Loss: the CI run ids that this plan cites as evidence (T13, T14, T16), the activity log and the repo settings. Only the owner can delete the repo.
+  4. **Another free way:** none in the four pages above.
+- **Decision:** option 1, the planner's recommendation, applied under the owner's authorization of 2026-11-29 to apply the recommended option. It allows one line only: the last line of the message of `89a97c0`, which holds check 4's one extra hit and the one `committed by` line of the served set (T17, part 2). Any other hit in the served set is still a leak.
+- **How A5 stands:** A5 holds for `origin/main` (T13), and the served set has one recorded, accepted residue: that line. A5 is not "clean" there. If GitHub ever deletes the 20 commits (state B), nothing is left to sweep.
+- **Items** (match the old text, not the line number: T18's two table rows moved every later line down by two):
+  1. The A5 line of **Definition of done**: append note (g).
+  2. T12's last **Allowed** bullet, `  - the search patterns themselves, ...`: append text (h).
+  3. Open question 7: in its bold title, the words `open, owner, 2026-11-29` become `resolved 2026-11-29, T18`. Append note (i) at the end of the line.
+  4. T17's state-A bullet, `  - **A** (today): ...`: append note (j).
+- **Text to paste, word for word** (without the two-space indent of this list). Each goes at the end of the named line, after one space. No line is added or removed.
+  (g)
+  ```markdown
+  (2026-11-29, later: GitHub Support closed the deletion request with no action, because the account is on GitHub Free. T18 makes the last line of the message of `89a97c0` an allowed case, so A5 holds for `origin/main` with one recorded residue in what GitHub serves by SHA. See T18.)
+  ```
+  (h)
+  ```markdown
+  Since 2026-11-29 (T18), also the last line of the message of `89a97c0`, which GitHub still serves by SHA, and only that line.
+  ```
+  (i)
+  ```markdown
+  (2026-11-29, later: Support closed the deletion request with no action, because the account is on GitHub Free. T18 accepts the footer: that is the planner's recommendation, applied under the owner's authorization to apply the recommended option. Part 2 of T17's test command keeps showing state A, and the footer is an allowed case.)
+  ```
+  (j)
+  ```markdown
+  (2026-11-29, later: T18 accepts that footer, so A5 no longer waits on it.)
+  ```
+- **Steps:**
+  1. Edit the four lines of items 1–4. Only `docs/PLAN.md`.
+  2. Run the test command.
+  3. Add a **Report** bullet to T18 with each output and the state (A or B) of the served set, and tick the boxes. Run `.venv/bin/python -m pytest -q` (exit 0), then make one commit (`docs(plan): ...`), only `docs/PLAN.md`, in English, with no footer and no trailer.
+  4. The orchestrator pushes and checks that CI on the pushed SHA concludes `success`, as for T14.
+- **Acceptance** (each box names the lines of the test command that check it):
+  - [ ] c1. The A5 line ends with note (g).
+  - [ ] c2. T12's last **Allowed** bullet ends with text (h).
+  - [ ] c3. Open question 7 has the new title words and ends with note (i), and no open question has the words `open, owner`.
+  - [ ] c4. T17's state-A bullet ends with note (j).
+  - [ ] c5. Outside T18, the only change since the planner's commit is the four item lines, each replaced in place.
+  - [ ] c6. The served set is in state A and part 2 of T17's test command prints every state-A value, or it is in state B.
+  - [ ] c7. T18 adds no leak: on `HEAD`, checks 1–4 count the same as on `efcef82`, the patches of `efcef82..HEAD` give `0` for each, and the reviewer's check 5 gives `0`. Only `docs/PLAN.md` changed, no message has a footer, a trailer or a non-noreply address, and `.venv/bin/python -m pytest -q` exits 0.
+- **Test command** (from the repo root, on `HEAD` after step 3; expected output after `#`). For c7, set `P` to each pattern of T12 in turn, as T17's test command says.
+  ```
+  sec() { sed -n "/^## $1\./,/^## /p"; }
+  OUT='/^## T18\./,/^## Out of scope/{/^## Out of scope/!d}'
+  PL=$(git rev-list --reverse efcef82..HEAD | head -1)
+  git log -1 --format=%s "$PL"                                   # docs(plan): plan T18, accepting the pre-D1 footer
+  OF=$(mktemp); git show "$PL":docs/PLAN.md > "$OF"
+  blk() { awk -v k="  ($1)" '$0 == k {f=1; next} f && $0 == "  ```markdown" {next} f && $0 == "  ```" {exit} f {sub(/^  /, ""); print}' "$OF"; }
+  line() { case $1 in
+    a5) grep '^- \*\*A5\.\*\* ' "$2" ;;
+    t12) sec T12 < "$2" | grep '^  - the search patterns themselves, ' ;;
+    oq7) sed -n '/^## Open questions/,$p' "$2" | grep '^7\. ' ;;
+    t17) sec T17 < "$2" | grep '^  - \*\*A\*\* (today): ' ;;
+  esac; }
+  # the new line must be the old line of the planner's commit, then one space, then the pasted text
+  chk() { o=$(line $1 "$OF"); test "$(line $1 docs/PLAN.md)" = "${o/open, owner, 2026-11-29/resolved 2026-11-29, T18} $(blk $2)" && echo ok || echo FAIL; }
+  chk a5 g                                                       # c1: ok
+  chk t12 h                                                      # c2: ok
+  chk oq7 i                                                      # c3: ok
+  sed -n '/^## Open questions/,$p' docs/PLAN.md | grep -c 'open, owner'   # c3: 0
+  chk t17 j                                                      # c4: ok
+  diff <(sed "$OUT" "$OF") <(sed "$OUT" docs/PLAN.md) | grep -c '^[0-9]*c[0-9]*$'   # c5: 4
+  diff <(sed "$OUT" "$OF") <(sed "$OUT" docs/PLAN.md) | grep -c '^[<>]'             # c5: 8
+  rm -f "$OF"
+  # c6: part 2 of T17's test command, from its `R=` line to its `rm -rf` line   # state A: every state-A value; state B: the `not our ref` line prints 1
+  # c7
+  echo $(git grep -nIE -e "$P" HEAD | wc -l) $(git grep -nIE -e "$P" efcef82 | wc -l) $(git log efcef82..HEAD -p --format='%H%n%B' | grep -cE -e "$P")   # check 1: 0 0 0; 2: 6 6 0; 3: 2 2 0; 4: 27 27 0
+  git log efcef82..HEAD -p --format='%H%n%B' | grep -cFi -f <list-file>   # check 5, reviewer only: 0
+  git diff --name-only efcef82 HEAD                              # docs/PLAN.md
+  git log efcef82..HEAD --format=%B | grep -ci 'committed by'    # 0
+  git log efcef82..HEAD --format='%(trailers)' | grep -c .       # 0
+  git log efcef82..HEAD --format='%ae%n%ce' | grep -vc 'users\.noreply\.github\.com$'   # 0
+  .venv/bin/python -m pytest -q                                  # exit 0
+  ```
+  The planner ran this block on 2026-11-29 on the local development VM, in a scratch clone: the planner's commit on top of `efcef82`, then a stand-in for steps 1 and 3 made from texts (g)–(j), and it printed every expected value. On the planner's commit alone, `chk` printed `FAIL` four times, the `open, owner` count printed `1`, and c5 printed `0` and `0`. c6 ran from the repo root, since its `gh` lines need the GitHub remote, and printed every state-A value. Check 5 ran only with a stand-in list of harmless words, to check the syntax: the real list was not run. In the same clone, T17's count of the lines outside T17 printed `923` before and after the stand-in, and T17's grep for note (a) printed `1` before it and `0` after it.
+- **Not in scope:**
+  - deleting the 20 commits by any route: options 2 and 3 need the owner, and option 1 is applied;
+  - rerunning T17's checks on later commits: they describe `efcef82` and earlier. Already on the planner's commit, T18's two table rows move every later line down by two, and `sed '/^## T17\./,/^## Out of scope/{/^## Out of scope/!d}' docs/PLAN.md | wc -l` prints `923`, not `921`: the two rows count, and T18 does not, since it sits inside the range that command deletes. After step 1, T17's grep for note (a) prints `0` too, because the A5 line no longer ends with note (a);
+  - changing T17's records, including "two profile links";
+  - rerunning T13 or unticking its boxes: note (g) says what changed.
+- **Gate:** none. The push is the orchestrator's call.
+- **Depends on:** T17
 
 ## Out of scope
 
