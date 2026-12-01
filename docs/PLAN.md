@@ -1255,7 +1255,7 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 
 ## Out of scope
 
-- Improving recall or false alarms: no re-tuning, new augmentation, voice conversion or k-of-n rule.
+- Improving recall or false alarms: no re-tuning, new augmentation, voice conversion or k-of-n rule. (2026-12-01: this bounds the plan above. Wake word v2, below, takes up recall and false alarms, with voice cloning in T26, under the protocol that T19 froze.)
 - Real recordings of people. No real person's audio enters the repo.
 - Releases, packages and model uploads (Hugging Face). The owner made the repo public on 2026-11-29, outside this plan.
 
@@ -1268,3 +1268,557 @@ T05 has two parts. **T05a** is the behavior. It is in the commits `f82883b`, `bc
 5. **Private term list for T12 (resolved 2026-11-28):** the orchestrator already has it and gives it only to the reviewer, who runs check 5. It never goes into the repo, and T12 does not wait for the owner.
 6. **`embedding_model` licence (resolved 2026-11-28):** the orchestrator showed the owner the upstream sentence (`README.md:278` at `368c037`: "All of the included pre-trained models are licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International license..."), said that this licence does not allow commercial use, and said that the text would record a decision of the owner, not an upstream licence. Then it asked: "o `embedding_model` do openWakeWord pode mesmo ter uso comercial?" The owner answered "embedding ok". T15 records commercial use of `embedding_model` as the owner's decision, next to the upstream quotes, which stay as they are.
 7. **Commits from before D1 that GitHub still serves (resolved 2026-11-29, T18):** GitHub still serves by SHA, without login, the 20 commits of the old chain (root `89a97c0`, tip `fe832d2`), and the last line of the root's message is the footer that D1 removed. A force-push cannot remove them. The owner chooses: (a) ask GitHub Support to delete the unreachable commits and their cached views, or (b) accept the footer. Deleting and re-creating the repo also removes them, but it loses the CI run ids that this plan cites. After (a), part 2 of T17's test command shows state B, and A5 can close. After (b), it keeps showing state A, and the footer becomes an allowed case by the owner's decision. T17 does not wait for this answer. (2026-11-29, later: Support closed the deletion request with no action, because the account is on GitHub Free. T18 accepts the footer: that is the planner's recommendation, applied under the owner's authorization to apply the recommended option. Part 2 of T17's test command keeps showing state A, and the footer is an allowed case.)
+
+---
+
+# Plan v2: wake word v2
+
+Rules for every task: [AGENTS.md](../AGENTS.md). This part was written on 2026-12-01 from the code at commit `480d65c`, before any v2 run (T19). The plan above is v1; its tasks and records stay as they are. v2 numbers its tasks from T19 and its decisions from D2, after the plan above. R0–R3 are the names of the v2 runs.
+
+## v2 definition of done
+
+- **W1.** T19 is committed before the first commit that records a v2 run. Any later change to the targets or to the protocol is a dated note that names the runs it touches.
+- **W2.** The test ran twice and only twice: in T24 (R0, the v1 recipe) and in T27 (the final recipe). R1–R3 ran with `WW_DEV_ONLY=1`, no smoke and no dev-only run generated, restored or read an official test artifact (protocol; T22), and every choice between recipes cites dev base numbers only.
+- **W3.** The target table below is filled for T27, whatever comes out: pass, goal or fail on each row that has a tier, and the real-voice row filled from O2 or `not run`.
+- **W4.** RESULTS.md and the README have the v2 numbers, each with its command, date and machine, and the "not run" list is up to date.
+- **W5.** `.venv/bin/python -m pytest -q` is green, CI is green on the pushed tip, checks 1–4 of T12 ran on `HEAD` before every push, and no model, clone or dataset is published.
+
+## v2 targets
+
+**References.** The planner read these on the web on 2026-12-01. They were not read again for this commit.
+- openWakeWord README, upstream `main` at commit `368c037`:
+  - `:121`: one Raspberry Pi 3 core runs 15–20 models in real time;
+  - `:123` and `:146`: "a false-accept rate of <0.5 per hour and a false-reject rate of <5% is often reasonable in practice". That is the target of its English models;
+  - `:176`: positives over noise at 5–10 dB SNR, with room impulse responses;
+  - `:178`: false accepts measured on DiPCo, about 5.5 h;
+  - `:236`: its models were trained on about 30,000 h of negative data. This repo has about 40 h, so that bar is a stretch for v2, not a promise.
+- Picovoice `wake-word-benchmark` (its GitHub repository): it reports the "miss rate … at 1 false alarm per 10 hours".
+- microWakeWord (Apache 2.0):
+  - the current `.tflite` models are 52–60 KB (`okay_nabu` is 60,264 bytes in the file tree of `esphome/micro-wake-word-models`);
+  - an older README (commit `577e5d4c`, 2024-02-17, removed since) gave `okay_nabu` a "false rejection rate of 2% and 0.122 false accepts per hour" on the Picovoice set, and 0.187/h on DiPCo, with positives generated by Piper. Those rates belong to the old models, not to today's file sizes.
+- v1's own target: ≥ 80% recall at ≤ 1 FA/h (`RESULTS.md:22`).
+
+**Targets.** Frozen here, before the first v2 run. Every row is reported, whichever tier it reaches.
+
+| Metric | Pass (must) | Goal | Reference only |
+|---|---|---|---|
+| FA/h on the test base stream (FLEURS pt_br, MLS pt and MUSAN; see the protocol) | point ≤ 1.0 **and** 95% upper bound ≤ 1.5, on ≥ 24 listening hours | point ≤ 0.5 and upper bound ≤ 1.0 | openWakeWord < 0.5/h |
+| Recall (1 − FRR) on v1's five held-out test voices in the test base stream, at the dev operating point | ≥ 85% (v1: 84.2%) | ≥ 90% | openWakeWord FRR < 5% |
+| Worst of those five test voices | reported | ≥ 70% (first word: 13.3%, `RESULTS.md:74`) | — |
+| Hard negatives that fire, in the test base stream | ≤ 5% | ≤ 2% | — |
+| Size | head ≤ 250k parameters and ≤ 1.0 MB ONNX; the two feature models reported apart | — | microWakeWord about 60 KB in all |
+| CPU latency, 1 thread, whole chain (mel + embedding + head) per 80 ms block | p50, p95 and RTF reported | both RTF ≤ 0.1 (mean ≤ 8 ms per block) **and** p95 ≤ 8 ms; each of the two gets its own mark | 15–20 models on one RPi 3 core (README `:121`) |
+| Real voice (O2, outside every repo) | no tier: recall over the attempt files with a Wilson 95% interval, and FA/h of the talk files, counts only; `not run` while O2 is pending | — | no target: n is small |
+
+- v1 for scale: the head has 213,889 parameters (counted by the planner on 2026-12-01 from the layer sizes in `build_head()`, `ww.py:608-612`), and `jabuti.onnx` was 856,923 bytes in the smoke run (T06).
+- **Why 24 h.** Exact Poisson 95% intervals, computed on 2026-12-01 on the local development VM (Python 3.12.3, scipy 1.18.1, `scipy.stats.chi2`), and computed again there on 2026-12-02 with the same values:
+  - over 24 h, 0.5/h (12 alarms) gives 0.26–0.87/h, and 1.0/h (24 alarms) gives 0.64–1.49/h. They overlap between 0.64 and 0.87/h, so 24 h does not separate the two rates;
+  - over 8 h the intervals are wider: 0.14–1.28 against 0.43–1.97;
+  - what 24 h buys is narrower intervals, narrow enough for the upper-bound part of the targets: at 24 h a point of 1.0/h keeps its upper bound (1.49) under the pass limit of 1.5, and a point of 0.5/h keeps its own (0.87) under the goal limit of 1.0; at 8 h neither does (1.97 and 1.28);
+  - 0 alarms in 24 h gives an upper bound of 0.15/h;
+  - v1 for comparison: 11 alarms in 7.83 h (test) give 0.70–2.51/h, and 1 alarm in 3.23 h (validation) gives 0.01–1.72/h. So v1 cannot tell 1/h from 2.5/h, and its own ≤ 1/h target sits inside the interval.
+- The latency goal is the planner's inference from the RPi 3 line, not a published per-block number. A Colab CPU is not a phone, so latency is reported, not gated.
+
+## v2 protocol
+
+Frozen here, before any run. A run that cannot follow a rule stops with BLOQUEIO; the rule is not bent.
+
+- **Splits.** Speakers and audio are disjoint across train, dev and test wherever the source names its speakers: the TTS voices by name, MLS by reader id, Common Voice by speaker id. Dev is the code's `val` split. Iterate on dev only. **The test runs twice:** once in T24 (R0, the v1 recipe under this protocol) and once in T27 (the final recipe). No decision is ever taken from a test number.
+- **FLEURS.** Its paper guarantees only this (arXiv 2205.12446, §2.1, read by the planner on the web on 2026-12-02): "We then split the collected data into train, development (dev) and test sets with disjoint speakers between train/dev and test, with a target ratio of 7:1:2." Train and dev may share speakers. So FLEURS train stays in training and FLEURS test in the test, as in v1, and FLEURS dev audio is used nowhere in v2; only its transcripts are, as text for the dev TTS sentences (`sentences()`, `ww.py:181-185`). With no FLEURS dev audio, the split rule needs no exception. T21 reports whether the FLEURS files carry speaker ids, for the speaker counts; the answer changes no set.
+- **Official test artifacts:** the test TTS clips (`work/clips_*_test*.npz`), the test base stream (`work/stream_test_*.npz`), the supplementary test streams (T26), and every score, curve or report key computed from them. Only the full runs of T24 (R0) and T27 generate, restore or read them. Every smoke (`WW_SMALL=1`) runs the final evaluation path on its own fixture in the test's place, and R1–R3 (`WW_DEV_ONLY=1`) run no test path at all (T22). The split of the MLS readers reads the durations of every reader's files, test readers included; that is not a test artifact, because it scores no model.
+- **Base sets.** The dev base stream (the dev sources below, with the three dev voices' positives, hard negatives and TTS sentences) is built once, in R0, and R1–R3 and T27 restore it unchanged from the cache (T22). It alone picks the checkpoint (`cmd_train`, `ww.py:620`), the operating point and the winner. The test base stream (the test sources below, with the five test voices) is built once, in R0, and T27 restores it unchanged (T22's test cache). Every target row reads it alone: FA/h, recall, worst voice and hard negatives. `report.json` records the sha256 of each base shard (`shards_sha256`); every later run must show R0's values, or it stops with BLOQUEIO. Clones and Common Voice are measured in supplementary streams, built apart with their own seeds (`work/stream_<split>_extra_<i>.npz`), so they change neither the base streams nor their order, backgrounds or placement; they are reported as their own rows.
+- **Positives (FRR).**
+  - The test voices are v1's five held-out voices: Kokoro `pm_santa`, `af_sarah`, `am_michael` and `bf_emma`, and Piper `jeff` (`ww.py:55-66`), with 120 utterances each (`COUNTS`, `ww.py:69`). Today `synth_all` cuts one shuffled list of the split's clips to the count (`ww.py:221`), which does not fix the count per voice; T20 makes `gen` give each voice its exact share. The dev voices are v1's three: `af_nicole`, `bm_daniel` and `hf_beta`.
+  - Clips are placed as v1's `place()` places them (`ww.py:342-354`; backgrounds from `Backgrounds.get`, `ww.py:320-330`): 20% quiet hiss, 35% coloured noise at 0–20 dB SNR, 45% other real speech at 3–20 dB SNR, and reverb on 40% of the clips (`augment`, `ww.py:333-339`). openWakeWord suggests 5–10 dB with room responses (README `:176`); v2 keeps v1's mix, so R0 stays comparable with v1.
+  - Recall is reported overall and per voice, each with a Wilson 95% interval.
+  - Cloned voices (T26, if it runs) are held out by speaker too, and they are measured in supplementary streams, as their own rows. The recall target reads the five v1 test voices in the test base stream only, so test #1 and test #2 measure the same set (`shards_sha256`).
+  - Licences: the Kokoro-82M voices are Apache 2.0; Piper `jeff` is a CC0 dataset on a CC0 base (`THIRD_PARTY.md:12,14`). Cloned voices carry the licence of the cloning model (MIT) and of the references (CC0); see D3.
+- **Negatives (FA/h).** The base sets are CC BY 4.0 and need no new account.
+  - **Dev, ≥ 12 listening hours,** so one alarm moves FA/h by 0.08 instead of v1's 0.31: all of MLS pt dev (3.64 h) + the MUSAN dev slice (≥ 2.0 h) + held-out MLS-train readers, as many as the floor needs (below). No FLEURS dev (above).
+  - **Test, ≥ 24 listening hours:** FLEURS pt_br test + MLS pt test (3.74 h) + the MUSAN test slice (≥ 2.0 h) + other held-out MLS-train readers, as many as the floor needs.
+  - **Floors, checked before `gen`.** A split's base negative hours are the hours of its FLEURS, MLS and MUSAN files and of its held-out readers' files, counted from the file durations after every filter (the word, the MUSAN licence rule) and without any TTS audio. Dev needs ≥ 12.0 of them and test ≥ 24.0. That is enough for the listening hours: `build_stream` adds each positive or hard negative as the clip, 0.6 s of background and a 1.2 s tail (`ww.py:476-479`), and `score_stream` takes out of the listening time only 1.1 × the clip + 1.0 s (`ww.py:477,581`), which is less while the clip is shorter than 8 s; the TTS sentences only add listening time. `data` writes the split and its hours (`work/split.json`) and stops with BLOQUEIO if a floor is not met, so nothing is generated or trained on a short split.
+  - **Held-out readers.** v1 draws its 9000 training files from all MLS-train readers (`speech_files`, `ww.py:164-178`), so holding readers out also changes the training pool: R0 is the v1 recipe minus the held-out readers. The rule: sort the MLS-train reader ids as integers and shuffle them with `np.random.default_rng(1201)`. In that order, give each reader to dev while dev's base negative hours are below 12.0, then to test while test's are below 24.0. A reader gives at most 4.0 h to a set (its files in sorted order, cut at 4.0 h; the rest of that reader's files are used nowhere). Every other reader is train. The run writes the reader ids and hours (T21); this plan does not. If the readers run out before both floors are met: BLOQUEIO.
+  - **MUSAN** keeps the music files that pass the licence rule (T21) and all the noise files. It is split by file: sort the kept files by path, shuffle them with `np.random.default_rng(1202)`, and give files in that order to dev until its slice has ≥ 2.0 h, then to test until its slice has ≥ 2.0 h; the rest is the train slice. If the music is dropped, the same rule runs on the noise files alone (6 h in all, per the source below), and the readers fill what the floors still need. The train slice enters training only in R1 (T25).
+  - **The word.** An utterance whose transcript contains the word is dropped from every negative set, as `sentences()` already does for the TTS sentences (`ww.py:181-185`).
+  - **What counts,** as in v1 (`score_stream`, `ww.py:565-585`): every trigger outside a positive or hard-negative window is a false alarm, and each trigger inside a TTS sentence is one too. FA/h divides by the listening hours. Each FA/h comes with its exact Poisson 95% interval, and with the alarm count and listening hours per source: FLEURS, MLS, MUSAN, TTS sentences, and Common Voice once O1 is done.
+  - **Speakers.** The speaker count of each negative set is reported next to its hours (MLS by reader id; a source without speaker ids says so). `report.json` holds counts and synthetic labels only (T28 checks it); the reader ids and the Common Voice ids stay in the run's own files (`work/split.json`, `$WW_SAVE`), outside git.
+  - **Common Voice pt** (CC0) dev and test clips are measured only after O1, in supplementary streams, as their own source rows (base sets, above). The pass and goal rows read the base streams only.
+  - **RAM.** Each stream is stored as shards of ≤ 8.5 h, the size that ran on the 12.7 GiB runtime in T07, and scored as one stream: the score series of the shards are joined in time order, and `triggers()` and `score_stream()` run once on the joined series. T21 fixes the job grids and the boundary rules. `ww.py` already records the ONNX memory growth on long input (`ww.py:501-503`).
+  - **Sources** (the planner's web read of 2026-12-01; not read again for this commit):
+    - MLS pt has 160.96 / 3.64 / 3.74 h of train / dev / test (arXiv 2012.03411, Table 2), under CC BY 4.0 (OpenSLR resource 94). `ww.py data` already downloads the whole archive; v1 trained on about 37 h of it.
+    - Few speakers: MLS pt train has only 42 readers (26 male, 16 female), and dev and test have 10 each. The splits share no speaker (same paper: "there is no speaker overlap between the training, development and test sets"). So the held-out hours come from a handful of readers (at most 4.0 h each) of audiobook speech, which is thin for false alarms. That is why Common Voice (3,860 speakers) is worth O1 even without T26.
+    - MUSAN is CC BY 4.0 (OpenSLR resource 17), with 42.5 h of music "used for commercial purposes" and 6 h of noise (arXiv 1510.08484). The licence of each music file is not confirmed; T21 checks it.
+- **Operating point.** Chosen on the dev base stream only: the highest recall with FA/h ≤ 0.5 and hard negatives ≤ 10%, over the thresholds `THRS` (`ww.py:588`) and the patiences 1–4 (`ww.py:669`), as `pick()` does (`ww.py:615-617`). If no point passes, threshold 0.99 and patience 4, as now (`ww.py:686`). It is applied unchanged to the test. Also reported: the recall at FA/h ≤ 0.5 and at ≤ 1.0, and the DET curve (FRR against FA/h), which is every point of `val_curves` and `test_curves_batch` in `report.json`.
+- **Latency and size.** Stream 600 s of the first test base shard (300 s of the fixture in a smoke, T23) through `openwakeword.Model` on one CPU thread of the Colab runtime, timing each 80 ms block: p50, p95 and RTF (mean ÷ 80 ms), each reported on its own. Record the file sizes of the head and of the two feature models (ONNX and TFLite), and the head's parameter count. `run_info.txt` already records the CPU, `nproc` and AVX (T14).
+- **Real voice** (O2, outside every repo): `python ww.py real <folder>`, which prints the triggers per file (`cmd_real`). Each attempt at the word is its own file (O2's text: files `a`, `b` and `c`), and a file with at least one trigger is a hit; further triggers in it are not counted. Recall = hits ÷ attempt files, with a Wilson 95% interval over the files. The talk files without the word (`d` and `e`) give FA/h (their triggers ÷ their hours). Only the counts and the conditions enter the docs; while O2 is pending, the row reads `not run`.
+- **One variable per run,** on the frozen word `jabuti` (D2). This is the lesson of round 2 (`RESULTS.md:49-64`). R1's one variable is the training negative pool (more MLS hours plus the MUSAN train slice).
+- **Choosing between runs.** A run whose dev base curve has a point that passes the operating-point rule beats a run without one (the fallback point has no FA/h limit). Between two runs that both pass, the higher dev base recall at the operating point wins; on a tie, the earlier run stays. A run's change is kept only if the run beats the best run so far. The choice and its dev numbers are written in the run's task before the next run starts.
+
+## v2 order and dependencies
+
+```
+T19 freeze (done) ─> T20 metrics ─> T21 dev/test negatives ─> T22 cache + dev-only ─> T23 bench + manifest
+  ─> T24 smoke, then R0 = test #1 ─> T25 smoke, then R1, then R2 (dev only)      [block 1: approved, D4]
+  ─> the owner, with the dev numbers of R0–R2                                    [block 2: D4]
+  ─> T26 smoke, then R3 (dev only; only with D3 + O1) ─> T27 final = test #2 ─> T28 docs + leak checks
+T29 clean-chain check: any time; its Colab part needs the owner's approval
+```
+
+| Step | Tasks | Can run in parallel |
+|---|---|---|
+| 1 | T20, T21, T22, T23 | no (all edit `ww.py`; T22 and T23 also edit `colab/run_all.sh`) |
+| 2 | T24 | no (needs T20–T23 on `origin/main` with green CI) |
+| 3 | T25 | no (R2 mines with the head that won between R0 and R1) |
+| 4 | T26 (only with D3, O1 and block 2), then T27 (block 2) | no |
+| 5 | T28 | no |
+| any time | T29 | yes (it shares no file with T20–T28 until its report) |
+
+**Smokes.** One `WW_SMALL=1` run before each new code path reaches a full run: in T24 (the code of T20–T23), in T25 (R1, R2 and the cache restore) and in T26 (cloning). Each runs the final evaluation path on its fixture, never on the test (protocol). Each is about 0.3 h ‡ (T06's smoke took 15.7 min †, but on none of the v2 paths), except T24's, about 0.5 h ‡, because small mode then downloads MLS and MUSAN too (T21). Each smoke checks that it touched its new paths; a smoke that skips them counts as failed. `WW_TEST_CACHE` (T22) needs R0's test cache, which no smoke makes, so it first runs in T27, and so does `WW_HEAD`, which only T27 uses; T22's stub tests cover both, and their two hash checks (T22) run first in T27, before it scores anything; the `WW_CACHE` check runs from T25's smoke on.
+
+**Not run.** At this commit no v2 code exists and no v2 path has run: every v2 number below is a plan, and every v2 path stays `not run` until its task records the run.
+
+| Id | Title | Gate | Depends on | Local | Colab T4 |
+|---|---|---|---|---|---|
+| D2 | Word for v2: keep `jabuti` | DONO | — | — | — |
+| D3 | Voice cloning (T26) and Common Voice in the FA sets | DONO | — | — | — |
+| D4 | Colab spend in two blocks | DONO | — | — | — |
+| O1 | Owner action: Common Voice access | DONO | — | — | — |
+| O2 | Owner action: own voice, outside every repo | DONO | — | — | — |
+| T19 | Freeze the v2 targets and protocol | none | — | 2 h | — |
+| T20 | Intervals and per-voice recall in `report.json` | none | T19 | 3 h | — |
+| T21 | Dev and test negative streams | none | T20 | 5 h | — |
+| T22 | `work/` caches, dev-only runs, smoke fixture, chosen head | none | T21 | 4 h | — |
+| T23 | `ww.py bench` and `out/wake.json` | none | T22 | 3 h | — |
+| T24 | R0: v1 recipe under the v2 protocol, test #1 | GPU | T20–T23 | 1 h | ≈ 6.8 h (smoke 0.5 h ‡; run ≈ 6.3 h: 5.6 h †, 0.7 h ‡) |
+| T25 | R1 more negatives, then R2 hard-negative mining | GPU | T24 | 3 h | ≈ 5.8 h ‡ (smoke 0.3 h ‡, runs 5.5 h ‡; R1's 4 h is provisional, T25) |
+| T26 | R3: more timbres by voice cloning | GPU, DONO | T25, D3, O1, D4 block 2 | 4 h | ≈ 6.0 h ‡ (smoke 0.3 h ‡, R3 5.7 h ‡) |
+| T27 | Final: best dev recipe, test #2, export, bench | GPU, DONO | T25, T26 (done or skipped), D4 block 2 | 1 h | ≈ 2.1 h (1.4 h †, 0.7 h ‡; + 0.5 h ‡ if R3 won) |
+| T28 | RESULTS, README, claims audit, leak checks | none | T27 | 3 h | — |
+| T29 | Clean feature chain check (optional, recommended) | GPU, DONO | — | 3 h | ≈ 0.5 h ‡ |
+
+- Colab is a T4 GPU runtime, the type every v1 run used. Its bottleneck is the CPU: `feats` took 2h00m42s in T07.
+- † = derived from a rate that v1 measured; each task shows how. ‡ = an assumption: a Colab one is replaced by the task's first smoke or run that measures it; the local hours are all the planner's assumptions (‡).
+- Totals: local ≈ 29 h ‡ (+3 h ‡ for T29). Colab ≈ 21.2 h of T4 = T24 6.8 + T25 5.8 + T26 6.0 + T27 2.6 (its 2.1 h plus 0.5 h ‡ of test clones, if R3 won); ≈ 14.7 h without T26 (6.8 + 5.8 + 2.1); +0.5 h ‡ for T29. Block 1 (T24 + T25) ≈ 12.6 h, with R1's 4 h ‡ provisional: T25 re-estimates it before R1. The ‡ parts add up to ≈ 14.2 h (T24 1.2, T25 5.8, T26 6.0, T27 1.2), so if every ‡ doubles, the Colab total is about 35 h. The Common Voice supplementary streams (T26) are not in these totals: they cost about 3 min † per dev stream hour and 6 min † per test stream hour (T24's rates), and T26 sets their hours.
+- Local hours count the runner's work only, not the wait for Colab or reviews.
+
+---
+
+## D2. Word for v2: keep `jabuti` (recommended option applied)
+
+- **Goal:** fix the word before any v2 run.
+- **Options:**
+  1. Keep `jabuti`.
+  2. Train a new word.
+- **Recommendation (planner, 2026-12-01):** option 1. v1 is the baseline, and v2 changes one variable at a time.
+- **Decision:** option 1, the planner's recommendation, applied under the owner's authorization of 2026-11-29 to apply the recommended option. The owner's words: "o que preciso decidir? só faz o recomendado aí". The owner did not pick an option.
+- **Gate:** DONO. The recommended option is applied under the owner's authorization.
+
+## D3. Voice cloning (T26) and Common Voice in the FA sets (recommended option applied; T26 still waits for O1 and block 2)
+
+- **Goal:** decide whether v2 adds timbres by voice cloning, and Common Voice speakers to the FA sets.
+- **Why:** the spread of recall per voice is v1's main weakness. On the first word it went from 13.3% to 95.0% (`RESULTS.md:70-74`).
+- **Facts** (the planner's web read of 2026-12-01; not read again for this commit):
+  - Chatterbox Multilingual: code and weights under MIT, Portuguese supported, cloning from one reference clip. Its GitHub README (August 2026) says it is "retired research and is no longer maintained". Every output carries a Perth watermark.
+  - Common Voice Portuguese, release 27.0: CC0, 188.84 validated hours, 3,860 speakers. The download needs an account and the terms accepted in a browser (O1). The terms ban re-hosting the data and ban trying to identify speakers.
+- **Options:**
+  1. Yes, only after a smoke.
+  2. No.
+- **Recommendation (planner, 2026-12-01):** option 1. T26 runs only after its `WW_SMALL` smoke works, with Chatterbox Multilingual on Common Voice pt references, with speakers split across train, dev and test. If the smoke fails, the cloning is skipped (about −6.2 h ‡ of Colab: R3's 5.7 h ‡ and T27's 0.5 h ‡ of test clones; the smoke's 0.3 h ‡ is already spent), and the reason is written in T26.
+- **Decision:** option 1, the planner's recommendation, applied under the owner's authorization of 2026-11-29 to apply the recommended option ("o que preciso decidir? só faz o recomendado aí"). The owner did not pick an option.
+- **Still open:** everything from Common Voice needs O1 first (an account that only the owner can make), and T26 is in block 2, which goes back to the owner (D4).
+- **Risks:** an unmaintained model can stop installing; the watermark is in every clone; no reference clip, clone or speaker id may enter the repo or leave the run's `$WW_SAVE`.
+- **Gate:** DONO. The recommended option is applied under the owner's authorization.
+
+## D4. Colab spend in two blocks (block 1 approved; block 2 goes back to the owner)
+
+- **Goal:** cap the Colab spend of v2: about 21 h of T4, or about 14.7 h without T26 (the totals above).
+- **Recommendation (planner, 2026-12-01):** approve in two blocks.
+  - Block 1: T24 and T25, which are R0, R1 and R2 with their smokes. About 13 h.
+  - Block 2: T26 and T27, decided later from the dev numbers of R0–R2.
+  - This stops the spend if R0 already shows that the protocol costs too much.
+- **Decision (2026-12-01):** to the question "Começo a wake word v2 agora?", the owner answered "Sim, local + Colab bloco 1". The local tasks and block 1 (≈ 13 h of T4) are approved.
+- **Block 2** (T26 and T27, the final run) goes back to the owner before it runs, with the dev numbers of R0–R2. T29's Colab half hour is in neither block, so it also needs the owner's approval.
+- **Gate:** DONO (block 1 decided; block 2 pending).
+
+## O1 and O2. Owner actions (pending)
+
+The text is ready to send as it is.
+
+- **O1. Common Voice access** (recommended: it unlocks T26, and more speakers in the FA sets). Pending.
+  > To use Common Voice Portuguese (references for voice cloning, and more voices in the false-alarm sets): 1) create an account at mozilladatacollective.com; 2) open the Common Voice Portuguese dataset and accept its terms in the browser; 3) create an API key and save it as a Colab secret named `MDC_API_KEY`. Do not paste the key in a chat. The limit is 7 downloads per day.
+- **O2. Own voice, outside every repo.** Pending.
+  > Record on your phone, into a folder outside any repo, one file per attempt, each file named by its letter and number (`a01` to `a20`, and so on; `d` and `e` for the talk): (a) "Jabuti" once per file, 20 files close to the phone, in silence; (b) 20 such files with the TV or music on; (c) 20 such files from 2–3 m away; (d) one file of 2 min of normal talk without the word; (e) if you can, one file of 30 min of TV or talk at home without the word. Then run `python ww.py real <folder>` on Colab, or pass the folder on for that run. Only the counts go into the docs, never the audio.
+
+---
+
+## T19. Freeze the v2 targets and protocol (done)
+
+- **Goal:** the v2 targets, protocol, decisions and tasks are in git before any v2 run, so no number can move them.
+- **Files:** `docs/PLAN.md` only: this part, and one dated note at the end of the v1 **Out of scope** line about recall and false alarms.
+- **Acceptance:**
+  - [x] The target table, the protocol (dev and test sources, hours, licences and speakers; the operating-point rule; "the test runs twice"), D2–D4, O1–O2 and T20–T29 are in this part.
+  - [x] No earlier commit records a v2 run: v2 had not started at `480d65c`.
+  - [ ] Whoever pushes has pushed it, and CI is green on the pushed SHA.
+- **Report (run by the planner on the local development VM, Python 3.12.3, pytest 9.2.0; first on 2026-12-01, then on 2026-12-02 after each of three review rounds, on the corrected text, whose SHA cannot be cited here because this line is inside it):** `.venv/bin/python -m pytest -q` → `42 passed in 4.83s` (2026-12-02, after the third round). Checks 1–4 of T12, as T18's c7 counts them (the tree with this part, `480d65c`, and the lines this part adds), gave the same values every time: `0 0 0`, `6 6 0`, `2 2 0` and `27 27 0`. Check 5 is the reviewer's, with its list outside git; it was not run here.
+- **Test command:** `.venv/bin/python -m pytest -q`, then checks 1–4 as T18's c7 runs them, against `480d65c`.
+- **Gate:** none. Whoever pushes decides when (AGENTS.md).
+- **Depends on:** —
+
+## T20. Intervals and per-voice recall in `report.json`
+
+- **Goal:** every v2 number carries its uncertainty, and recall is visible per voice.
+- **Files:**
+  - `ww.py`: `synth_all` (`:193-222`), `build_stream` (`:456-482`), `score_stream` (`:565-585`), `cmd_eval` (`:677-707`);
+  - `tests/test_scoring.py`.
+- **Behavior:**
+  - `synth_all` gives each of the k speakers of a split `n // k` or `n // k + 1` clips (the first `n % k` in list order get one more), with no cut of a joint list; with `gen --part i/n`, each part makes its own speakers' full shares. The test positives are then 120 for each of the five voices (600 ÷ 5). The share rule is a pure function, so the light CI can test it.
+  - `fa_ci(alarms, hours)`: the exact Poisson 95% interval per hour (`scipy.stats.chi2`; scipy is already in `requirements-dev.txt` and on Colab).
+  - `wilson(hits, n)`: the Wilson 95% interval.
+  - `build_stream` keeps the speaker of each inserted clip (`load_clips` already returns it, `ww.py:239-248`), so each event is `(kind, start, end, voice)`.
+  - `score_stream` adds `fa_per_h_lo`, `fa_per_h_hi`, `recall_lo`, `recall_hi`, `recall_by_voice` (`{voice: {n, hits, recall, lo, hi}}`) and `worst_voice`.
+  - `report.json` adds `recall_at_fa`: for dev and for the test curves, the best point with FA/h ≤ 0.5 and the best with FA/h ≤ 1.0. The DET curve stays `val_curves` and `test_curves_batch`, which already hold every point.
+- **Acceptance:**
+  - [ ] `fa_ci(11, 7.83)` rounds to `(0.70, 2.51)`, and `fa_ci(0, 24)` to `(0.0, 0.15)` (the values of "Why 24 h").
+  - [ ] `wilson(505, 600)` rounds to `(0.8103, 0.8687)` (v1's 84.2%). Reference: `scipy.stats.binomtest(505, 600).proportion_ci(method="wilson")` gives 0.810295 and 0.868691 (planner, 2026-12-02, local development VM, Python 3.12.3, scipy 1.18.1; the closed form with z = 1.959964 gives the same).
+  - [ ] The share rule gives 120 to each of the five test voices for n = 600, also when the parts `0/3`, `1/3` and `2/3` are joined, and 134, 133 and 133 for n = 400 over the three dev voices.
+  - [ ] On a synthetic score series with two voices, `recall_by_voice` gives each voice its own hits, and `worst_voice` names the lower one.
+  - [ ] On a fixed synthetic curve, `recall_at_fa` picks the highest recall at FA/h ≤ 0.5 and at ≤ 1.0.
+  - [ ] The existing scoring tests pass, changed only where an event gains its voice.
+  - [ ] `.venv/bin/python -m pytest -q` is green, and CI is green after the push.
+- **Not in scope:** new data; the per-source counts (T21).
+- **Test command:** `.venv/bin/python -m pytest -q tests/test_scoring.py`
+- **Gate:** none
+- **Depends on:** T19
+
+## T21. Dev and test negative streams
+
+- **Goal:** dev ≥ 12 and test ≥ 24 listening hours of held-out Portuguese negatives, disjoint from training by speaker, built in shards that fit the runtime.
+- **Files:**
+  - `ww.py`: `cmd_data` (`:136-161`), `speech_files` (`:164-178`), `_windows_job` and `parallel_windows` (`:376-406`), `cmd_feats` (`:409-452`), `build_stream`, `stream_embeddings` (`:493-510`), `model_scores_par` (`:541-548`), `streams` (`:591-605`), `score_stream`, `cmd_eval`;
+  - `export_tflite.py`: `sample` reads `work/stream_test.npz` (`:181-183`);
+  - `tests/test_negatives.py` (new);
+  - `THIRD_PARTY.md`: a MUSAN row.
+- **Behavior:**
+  - `data` also keeps each split's `transcripts.txt` from the MLS archive (today the filter keeps only `.opus`, `ww.py:152-153`). It downloads MUSAN (OpenSLR resource 17) and keeps only the music and the noise.
+  - The held-out readers and the MUSAN slices follow the protocol's rules (seeds 1201 and 1202; the floors of 12.0 and 24.0 base negative hours). `data` computes them from the file durations, writes `work/split.json` (reader ids, hours and speaker count per source, and the count of the training readers' MLS files) and checks the floors before `gen`. `speech_files("train")` takes its 9000 files only from the training readers.
+  - `feats` logs the MLS part of the training speech pass apart, so R0 measures it (T25, step 3). Today `feats.log` has one time for FLEURS train, MLS and LibriSpeech together (`speech_files`, `ww.py:164-178`; `cmd_feats`, `ww.py:419-424`). Each job times each of its files, and `feats` logs, per source (FLEURS train, MLS, LibriSpeech), the file count and the source's part of the pass's wall time: the wall time × the source's share of the summed file seconds, since the jobs of different sources run at the same time. `feat_speech.npy` does not change.
+  - Dev = all of MLS dev + the dev readers + the MUSAN dev slice, with no FLEURS dev audio (protocol). Test = FLEURS test + MLS test + the test readers + the MUSAN test slice. v1's cap of 300 MLS dev files (`ww.py:175`) goes.
+  - A FLEURS or MLS file whose transcript contains the word is dropped from every set.
+  - Each stream is built as one sequence and stored as shards of ≤ 8.5 h (`work/stream_<split>_<i>.npz`), and it is scored as one stream:
+    - grids: shards are storage only, and both passes run the jobs of the whole pass, in whole-stream samples. The embedding pass skips the stream's first 160 samples once (`phase`), then cuts 120 s chunks, each read with the 4 s before it (`stream_embeddings`, `ww.py:493-510`); the `Model` pass cuts 1,800 s jobs from sample 0, each read with the 12 s before it (`model_scores_par`, `ww.py:541-548`). A job reads its span from the shards that hold it, in time order, keeping from the shard before only what a pending job still needs, and it keeps the frames or blocks that the whole pass keeps from it. So each score comes from the same job and the same audio as in the whole pass; no shard stores a prefix, and events keep their whole-stream times;
+    - continuity: the score series of the shards are joined in time order, and `triggers()` and `score_stream()` run once on the joined series, so a patience run and the 1 s refractory period carry across a boundary.
+  - `export_tflite.py sample` reads shard 0 (of the test, or of the fixture in a smoke, T22).
+  - The stream records which source each stretch of audio came from. `score_stream` adds `fa_by_source` (`{source: {alarms, listen_h, fa_per_h, lo, hi}}`), with the TTS sentences as their own source.
+  - `report.json` adds, per split, the listening hours and the speaker count of each source (MLS by reader id; `null` for a source without speaker ids), and `shards_sha256`, the sha256 of each base shard file (protocol; the fixture's too, in a smoke). No reader id goes into `report.json`.
+  - MUSAN music: the licence of each file is read from the archive's own licence notes, and only files under CC0, public domain, CC BY or CC BY-SA are kept. If the per-file licence cannot be read, the music is dropped and only the noise is used. The rule and the count kept go into the MUSAN row of `THIRD_PARTY.md`.
+  - With `--small`, the new paths still run, only smaller, so the smoke touches them: `data` also downloads MLS and MUSAN (today `--small` skips MLS, `ww.py:152`); FLEURS test, MLS dev, MLS test and each MUSAN slice are capped at 0.1 h, and each held-out reader gives at most 0.1 h, each cap in whole files (sorted order, while the total stays ≤ 0.1 h), so a capped part can hold less than 0.1 h; the floors are 0.4 h for dev and 0.8 h for test, and the shard size is 0.1 h. The readers fill the floors by the protocol's rule, so dev takes at least 2 readers and test at least 5, more when the capped parts fall short, and the small dev stream has at least 2 shards. The 40-file cap of small mode (`ww.py:176-177`) then applies to the training files only. The small test readers are chosen but built into no stream: the smoke builds its fixture instead (T22).
+- **Acceptance** (tests on tiny synthetic files, with no download):
+  - [ ] No MLS reader is in two of train, dev and test, the split is the same on every call, and `split.json` has the count of the training readers' MLS files.
+  - [ ] The floor rule, on a synthetic tree with fake durations: readers go to dev until its base negative hours, counted after the word and licence filters, reach 12.0, then to test until 24.0, at most 4.0 h each; with the music dropped, the same floors are met by the readers that follow; if the readers run out, `data` stops with BLOQUEIO before any `gen` call.
+  - [ ] An MLS or FLEURS file whose transcript has the word is in no negative set, and no FLEURS dev file is in any stream or training list.
+  - [ ] A positive or hard-negative clip of 8 s or more stops the stream build with its name (the premise of the floors, protocol).
+  - [ ] No shard is longer than 8.5 h (0.1 h in small mode).
+  - [ ] Boundary cases, on synthetic score series cut into shards, each with the same triggers, alarms and listening hours as the whole series: two blocks above the threshold with patience 2, one on each side of a boundary (one trigger, which separate scoring of the shards would miss); a trigger in the last second of a shard and a block above the threshold in the first second of the next (no second trigger: the refractory second carries over); a patience-4 run that ends one block after a boundary.
+  - [ ] Equality with the whole pass: with a fake embedder and a fake `Model` whose outputs depend on where their job starts, a synthetic stream of more than 1,800 s cut into 360 s shards (small mode) gives the same embeddings, `Model` scores and times, frame for frame and block for block, as `stream_embeddings` and `model_scores_par` on the joined audio. The compared frames and blocks include those next to each internal job start (every 120 s chunk start, and the `Model` job start at 1,800 s) and to each shard boundary, so a pass that cut a job anywhere else, or restarted at a shard, fails.
+  - [ ] `fa_by_source` sums to the total alarms and listening hours.
+  - [ ] On synthetic file seconds, sources and a wall time, the per-source split of the speech pass gives each source's file count and part, and the parts add up to the wall time.
+  - [ ] In small mode, on a synthetic tree whose file durations leave every capped part under 0.1 h, dev reaches ≥ 0.4 h and test ≥ 0.8 h of base negative hours by taking more than 2 and more than 5 readers, and the dev stream has at least 2 shards.
+  - [ ] `export_tflite.py sample` still finds shard 0 of its stream (the export tests are green).
+  - [ ] `THIRD_PARTY.md` has the MUSAN row, with the music rule above or "music dropped".
+  - [ ] `.venv/bin/python -m pytest -q` is green, and CI is green after the push.
+  - At run time (T24), not here: the listening hours reach the targets, and the speaker counts are written. If they fall short: BLOQUEIO. The target is not lowered.
+- **Not in scope:** Common Voice (T26, after O1); DiPCo; the MUSAN train slice in training (T25).
+- **Test command:** `.venv/bin/python -m pytest -q tests/test_negatives.py tests/test_scoring.py tests/test_export.py`
+- **Gate:** none
+- **Depends on:** T20
+
+## T22. `work/` caches, dev-only runs, smoke fixture, chosen head
+
+- **Goal:** R1–R3 reuse what earlier runs built only where its recipe still holds; no smoke and no dev-only run sees the test; T27 scores the chosen head on R0's test set.
+- **Files:**
+  - `colab/run_all.sh`;
+  - `ww.py`: `__main__` (`:747-768`), `cmd_gen`, `cmd_eval`, and a provenance record next to `check_stamp` (`:726-744`);
+  - `export_tflite.py`: `sample` (fixture shard 0 in a smoke);
+  - `tests/test_run_all.py` and `tests/test_cache.py` (new);
+  - `README.md`: the run bullets (`:44-47`).
+- **Behavior:**
+  - **Caches.** With `WW_SAVE` set, `work/` is packed after `feats` and at the end into `$WW_SAVE/work.tar`, with its sha256 next to it, so every run keeps its own cache and never overwrites the one it restored. The official test artifacts (protocol) never go into `work.tar`: a run without `WW_DEV_ONLY` and without `WW_SMALL` packs them apart into `$WW_SAVE/test.tar`, with its sha256.
+  - `WW_CACHE=<save folder of an earlier run>`: at the start, before `data`, the member list of its `work.tar` is read first (`tar -tf`); if a member is an official test artifact, the run ends in `FAILED` before anything is extracted, in every mode. Otherwise `work.tar` is unpacked into `work/`. `WW_TEST_CACHE=<R0's save folder>`: its `test.tar` is unpacked too; with `WW_DEV_ONLY=1` or `WW_SMALL=1`, the run ends in `FAILED` before any unpack instead. `run_info.txt` gets `cache: none` or `cache: restored <sha256>`, and `test_cache: none` or `test_cache: restored <sha256>`.
+  - **Provenance.** Each stage that writes a file in `work/` records in `work/provenance.json` the values the file was built from (table below) and its sha256. After the unpack, a file whose record differs from this run's values, a file with no record, and every file built from a dropped file are deleted before `gen`, and `run_info.txt` gets `cache_drop: <names>` (empty when nothing is dropped). `gen` and `feats` already skip the files that exist (`ww.py:283-285` and `:417`), so they rebuild only what was dropped. This replaces a hand-written drop list. The test cache is checked by its sha256, which must be R0's, not by these records.
+
+    | Files in `work/` | Built from (a change drops them) |
+    |---|---|
+    | all | the word and `--small` (`stamp.json`, as today) |
+    | `clips_<kind>_<split>*.npz` | the split's voice list and clip count |
+    | `feat_speech.npy` | the training reader list and `WW_MLS_TRAIN_FILES` |
+    | `feat_pos.npy`, `feat_neg.npy` | their clip files, `WW_END_JITTER`, and the training reader list (the backgrounds; T25 keeps them on R0's list) |
+    | `feat_sent.npy` | its clip file |
+    | `feat_musan.npy` | the MUSAN split and `WW_MUSAN_TRAIN` |
+    | `feat_mined.npy` | the sha256 of `WW_MINE_HEAD` and the feature files it scored |
+    | `stream_val_*` (dev base) and `stream_fixture_*` | the dev sources and the dev TTS clip files `clips_<kind>_val.npz`, never a `_clone` file; no v2 run changes them, so R1–R3 and T27 reuse R0's (protocol) |
+    | `stream_<split>_extra_*` | the split's clone clip files `clips_<kind>_<split>_clone*.npz` and its Common Voice clips (T26) |
+  - **Dev-only.** `WW_DEV_ONLY=1` passes `--dev-only` to every `ww.py` call: `gen` makes no test clip, `eval` builds and reads no test stream and writes no test key in `report.json`, `sample` is skipped, and `bench` reads dev shard 0. With `WW_SMALL=1` as well, small mode decides what takes the test's place: `sample` runs and, like `bench`, reads fixture shard 0, and `eval` runs the fixture path (below). `run_info.txt` records `WW_DEV_ONLY`.
+  - **Smoke fixture.** With `--small`, a fixture takes the test's place: a stream built like the dev base stream, from the same dev sources and dev clips, with its own seed (17) and files (`work/stream_fixture_<i>.npz`). `gen` makes no test clip; `eval` runs the whole final path on the fixture (the batch curves, the `openwakeword.Model` pass and the official score) under `fixture_*` keys, with no `test` key; `sample` and `bench` read fixture shard 0. Its numbers are no result and go into no doc.
+  - **Chosen head.** `WW_HEAD=<save folder of the chosen run>`: before `mine` (T25) and `train`, its `head.pt` and `<name>.onnx` are copied into `out/`, `mine` and `train` are skipped, and `run_info.txt` gets `head: <sha256>` and `onnx: <sha256>`. In every run, `eval` writes into `report.json` the sha256 of the `head.pt` it loaded and of the ONNX it streamed (`head_sha256`, `onnx_sha256`), next to `shards_sha256`, as the record.
+  - **Hash checks, before `eval` scores anything.** Each check belongs to the flag that restored its artifact, and runs only when that flag is set:
+    - `WW_CACHE`: each dev and fixture base shard in `work/` must have the sha256 that `shards_sha256` lists for it in the `report.json` of the `WW_CACHE` folder;
+    - `WW_TEST_CACHE`: each test base shard in `work/` must have the sha256 that `shards_sha256` lists for it in the `report.json` of the `WW_TEST_CACHE` folder;
+    - `WW_HEAD`: `out/head.pt` and the ONNX must have the `head_sha256` and `onnx_sha256` of the `report.json` of the `WW_HEAD` folder.
+
+    Any difference ends the run in `FAILED`.
+- **Acceptance** (stub tests with `montar()`, `tests/test_run_all.py:48-57`, and pure functions in `tests/test_cache.py`; the light CI has no torch, so `eval`'s new keys first run in T24's smoke):
+  - [ ] With `WW_CACHE`, `work/` holds the cached files before the first `gen` call; the restored `work/stamp.json` is the cached one, byte for byte, so `check_stamp` (tested in `tests/test_stamp.py`) still refuses another word; and the pack goes to the run's own `$WW_SAVE`, never to the folder it restored from.
+  - [ ] Provenance, on fake records and files: with the same values every file is kept, and `gen` and `feats` build nothing (reuse); a changed `WW_MLS_TRAIN_FILES` drops `feat_speech.npy` only; a changed training reader list drops `feat_speech.npy`, `feat_pos.npy` and `feat_neg.npy`; a changed `WW_MINE_HEAD` sha256, or a dropped feature file that it scored, drops `feat_mined.npy`; a file with no record is dropped; `cache_drop:` lists exactly the dropped names.
+  - [ ] Test absence in the whole stub flow, with fake `work/` files that include test names: a run with `WW_DEV_ONLY=1`, one with `WW_SMALL=1` and one with both pass their flags to every `ww.py` call, write no `test.tar`, and leave no `clips_*_test*` or `stream_test_*` in `work.tar` or in `$WW_SAVE`; `WW_TEST_CACHE` with either flag ends in `FAILED` before any unpack. With `--dev-only`, `--small` or both, the pure function that lists the splits for `gen` and `eval` has no `test`.
+  - [ ] A `work.tar` that holds a test name, restored with `WW_DEV_ONLY=1`, `WW_SMALL=1`, both or neither, ends the run in `FAILED` before anything is extracted, and after the failure path (`on_err` and its `save()`), `work/` and `$WW_SAVE` hold no official test artifact.
+  - [ ] Without either flag, `test.tar` holds exactly the official test artifacts of `work/`, and `work.tar` none of them; with `WW_TEST_CACHE`, those files are in `work/` before `eval`.
+  - [ ] With `WW_SMALL=1`, alone or with `WW_DEV_ONLY=1`, `sample` and `bench` get fixture shard 0.
+  - [ ] With `WW_HEAD`, `train` is not called, `out/head.pt` and the ONNX are byte-equal to the source files, and `run_info.txt` has their sha256.
+  - [ ] Hash checks, with fake `report.json` files in the source folders, one case per flag: a dev or fixture shard against the `WW_CACHE` folder, a test shard against the `WW_TEST_CACHE` folder, and `out/head.pt` or the ONNX against the `WW_HEAD` folder. A sha256 that differs from its flag's `report.json` ends the run in `FAILED` before `eval` is called; with equal values, `eval` is called.
+  - [ ] Without `WW_CACHE`, `WW_TEST_CACHE` and `WW_HEAD`, the stage calls and `run_info.txt` are as today, plus the `cache: none` and `test_cache: none` lines.
+  - [ ] A failed pack or unpack ends in `FAILED`, never in a silent run without the cache.
+  - [ ] `bash -n colab/run_all.sh` and `.venv/bin/python -m pytest -q` are green, and CI is green after the push.
+- **Not in scope:** caching `data/` (it downloads again in about 9 min, T07).
+- **Risk:** a cache lives as long as its folder. On the runtime's own disk it dies with the runtime; only a mounted drive keeps it. `test.tar` must live until T27: if it is lost, T27 stops with BLOQUEIO, because a rebuilt test set cannot be shown to be R0's.
+- **Test command:** `bash -n colab/run_all.sh && .venv/bin/python -m pytest -q tests/test_run_all.py tests/test_cache.py`
+- **Gate:** none
+- **Depends on:** T21
+
+## T23. `ww.py bench` and `out/wake.json`
+
+- **Goal:** latency, size and the operating point come out of every run as files, so no number is typed by hand.
+- **Files:**
+  - `ww.py`: a new `cmd_bench`, and the `__main__` choices;
+  - `colab/run_all.sh`: a `bench` stage after `eval`, and two names in `save()` (`:14-27`);
+  - `tests/test_bench.py` (new);
+  - `README.md`: the outputs list (`:49-52`).
+- **Behavior:**
+  - `ww.py bench` streams 600 s of shard 0 of the test base stream (dev shard 0 in a dev-only run) through `openwakeword.Model` as `model_scores()` builds it (`ww.py:524-533`), on one CPU thread (`ncpu=1`; check the 0.6.0 signature first), and times each 80 ms `predict` with `time.perf_counter`. With `--small` it streams 300 s of fixture shard 0, because a small shard is 360 s (T21). A shard shorter than the asked length stops with an error, never a shorter bench. The first 26 blocks stay out of the stats (`WARM`, `export_tflite.py:30`).
+  - It writes `out/bench.json`: `blocks`, `p50_ms`, `p95_ms`, `mean_ms`, `rtf` (mean ÷ 80 ms), `threads`, `head_params`, and the bytes of each file that exists among the head ONNX, the two feature ONNX files and the TFLite files. T27 runs it again after the export, for the TFLite sizes.
+  - After `eval`, the run writes `out/wake.json`, a manifest that any openWakeWord-style runtime can load. The values below are v1's, for illustration:
+    ```json
+    {
+      "format": "openwakeword-onnx/1",
+      "sample_rate": 16000,
+      "block_samples": 1280,
+      "head": "jabuti.onnx",
+      "melspec": "melspectrogram.onnx",
+      "embedding": "embedding_model.onnx",
+      "threshold": 0.995,
+      "patience": 3,
+      "warmup_blocks": 26,
+      "phrase": "Jabuti",
+      "sha256": {"jabuti.onnx": "…", "melspectrogram.onnx": "…", "embedding_model.onnx": "…"}
+    }
+    ```
+  - `threshold` and `patience` come from `report.json` (`threshold_from_val`, `patience_from_val`); `warmup_blocks` is `WARM` (`export_tflite.py:30`); `phrase` is the first positive of the word file. The file names are bare, because `save()` copies all four files flat into `$WW_SAVE`.
+- **Acceptance:**
+  - [ ] The manifest test (tiny fake files and a fake `report.json`): every key is there, each sha256 matches its file, and the threshold and patience equal `report.json`. A missing `report.json` or a missing file stops with its name.
+  - [ ] A test checks that `warmup_blocks` equals `export_tflite.WARM`, so the two cannot drift.
+  - [ ] On a fixed list of block times, the stats function gives the expected p50, p95, mean and RTF.
+  - [ ] The bench length is 600 s without `--small` and 300 s with it, each tested on its own, and a shard shorter than the length stops with its name.
+  - [ ] `run_all.sh` calls `bench` after `eval` and before `sample`, and `save()` copies `out/wake.json` and `out/bench.json` (stub test).
+  - [ ] `.venv/bin/python -m pytest -q` is green, and CI is green after the push.
+  - The timing loop and `head_params` run first in T24's smoke: they need `openwakeword` and torch, which the light CI does not install.
+- **Not in scope:** int8 quantization; timing the TFLite files; uploading the head anywhere (AGENTS.md).
+- **Test command:** `.venv/bin/python -m pytest -q tests/test_bench.py tests/test_run_all.py`
+- **Gate:** none
+- **Depends on:** T22
+
+## T24. R0: v1 recipe under the v2 protocol, test #1
+
+- **Goal:** the baseline under the frozen protocol, and the only test run before the final one.
+- **Files:** none in the repo during the run. The results go to `$WW_SAVE`; T28 commits the small text files.
+- **Steps for the runner** (as T06 and T07: a `git bundle` of `origin/main`, and no token in any log, cell output or `.git/config`):
+  1. `origin/main` has T20–T23 with green CI. Write down `git rev-parse origin/main`, bundle it, and check out the same SHA on the runtime.
+  2. Smoke: `WW_SMALL=1 WW_SAVE=<folder>/r0-smoke-<UTC date> bash colab/run_all.sh`. It must end in `ALLDONE`, and its `bench.json` must have `head_params` `213889`. Its `work/split.json` must have dev and test reader lists that are not empty; its `report.json` must have at least 2 shards for dev and for the fixture, a MUSAN row in each `fa_by_source`, the `fixture_*` keys, no `test` key, and a `head_sha256` equal to `sha256sum out/head.pt`; `ls work | grep -c _test` must print `0`; and its `feats.log` must have the per-source lines of the speech pass (T21). If not, the smoke did not touch the new paths, or it touched the test, and it counts as failed. A failure becomes an `F-xx` task (local test first), and then the smoke runs again.
+  3. Run `rm -rf work out stage.txt *.log run_info.txt`. Keep `data/`, `voices/` and `models/`.
+  4. Full run: `WW_SAVE=<folder>/r0-<UTC date> nohup bash colab/run_all.sh > run.log 2>&1 &`, with `WW_WORD`, `WW_CACHE`, `WW_TEST_CACHE` and `WW_HEAD` unset and without `WW_DEV_ONLY`. Its `$WW_SAVE` keeps `work.tar` for T25 and `test.tar` for T27 (T22).
+- **Acceptance:**
+  - [ ] The smoke and the full run end in `ALLDONE`.
+  - [ ] `report.json` has dev and test, with the intervals, `recall_by_voice`, `fa_by_source`, the listening hours (dev ≥ 12, test ≥ 24), the speaker counts and `shards_sha256`. The test's `recall_by_voice` has exactly the five test voices, with `n` 120 each. Short of the hours: BLOQUEIO.
+  - [ ] `run_info.txt`, `stage.txt`, `bench.json` and `wake.json` are saved. `run_info.txt` has the bundle's SHA, an empty `WW_SMALL`, `cache: none` and `test_cache: none`. `$WW_SAVE` has `work.tar` and `test.tar` with their sha256 files, and both sha256 values and the dev and test `shards_sha256` are written in this task.
+  - [ ] The R0 numbers are written in this task, with the command, the date and the machine.
+  - [ ] From R0's `feats.log` (T21), the speech pass's MLS file count and MLS part, and its FLEURS train and LibriSpeech parts, are written in this task, for T25's re-estimate (T25, step 3).
+  - [ ] Nothing was changed after the test numbers were seen.
+- **Not in scope:** tuning anything.
+- **Test command:** `tail -1 stage.txt`, `grep -E '^(commit|WW_SMALL|WW_DEV_ONLY|cache|test_cache)' run_info.txt`, `ls work | grep -c _test` (smoke only, expected `0`), and a read of the `report.json` keys named above.
+- **Colab T4:** ≈ 6.8 h, from the parts below. Each stream is at least its floor of listening hours (12.0 and 24.0 h, which the floors guarantee, protocol) plus the windows of its positives and hard negatives. The windows are assumed equal to v1's ‡ until R0 measures them: 0.4750 h of v1's validation stream and 0.6668 h of its test stream (`hours` − `listen_h` in `results/jabuti/report.json`: 3.7098 − 3.2348 and 8.4935 − 7.8267). So dev ≈ 12.47 h ‡ and test ≈ 24.67 h ‡, and each stream part below is a floor part † plus a window part ‡.
+  - smoke ≈ 0.5 h ‡ (T06's smoke took 15.7 min †, but small mode now downloads MLS and MUSAN too and runs every v2 path);
+  - setup and data ≈ 0.16 h † (T07's `stage.txt`: 39 s + 8m43s);
+  - MUSAN download and cut ≈ 0.3 h ‡;
+  - `gen` ≈ 0.49 h † (T07: 29m31s, for the same clip counts);
+  - `feats` ≈ 2.01 h † (T07: 2h00m42s, for the same file counts);
+  - training ≈ 0.1 h ‡ (T07: 1m31s † for the steps, the validations and the export, on a 3.71 h validation stream, `README.md:56`; the dev curves now read ≈ 12.47 h ‡);
+  - dev stream ≈ 0.62 h: 0.594 h † (12.0 h × 2.97 min per stream hour: T07 built and embedded the 3.71 h validation stream in 11m02s, `README.md:56`) + 0.024 h ‡ (0.4750 h of windows × 2.97 min);
+  - test stream ≈ 1.22 h: 1.188 h † (24.0 h × 2.97 min) + 0.033 h ‡ (0.6668 h × 2.97 min);
+  - `openwakeword.Model` pass ≈ 1.23 h: 1.196 h † (24.0 h × 2.99 min: 1521 s for 8.49 h in T07, `eval.log:4`) + 0.033 h ‡ (0.6668 h × 2.99 min);
+  - `bench`, `sample` and the three cache packs ≈ 0.2 h ‡.
+- **Gate:** GPU (block 1, approved in D4)
+- **Depends on:** T20, T21, T22, T23
+
+## T25. R1 more negatives, then R2 hard-negative mining (dev only)
+
+- **Goal:** two runs, one variable each, judged on dev only.
+- **Files (local part):**
+  - `ww.py`: `MLS_TRAIN_FILES` (`:70`), `speech_files`, `cmd_feats` (`:409-452`), the training mix (`:632`), and a new `mine` command;
+  - `colab/run_all.sh`: a `mine` stage before `train` when `WW_MINE=1`;
+  - `tests/test_mining.py` (new), `tests/test_negatives.py` and `tests/test_run_all.py`.
+- **Behavior:**
+  - **R1, variable: the training negative pool.** `WW_MLS_TRAIN_FILES=all` takes every MLS file of the training readers (about 137 h ‡ instead of about 37 h). `WW_MUSAN_TRAIN=1` adds the MUSAN train slice as a new negative part (`feat_musan`), which takes 64 of each batch's 576 `speech` windows (64 is the size of the `noise` part, `ww.py:632`), so the batch size stays the same. The backgrounds of `placed()` keep drawing from R0's training list, so `WW_MLS_TRAIN_FILES` changes `feat_speech.npy` only (T22's table). The defaults keep R0's recipe.
+  - **R2, variable: mined hard negatives.** `ww.py mine` scores the training negative windows (`feat_speech`, `feat_sent`, `feat_noise`, and `feat_musan` if it exists; never a dev or test file) with the head in `WW_MINE_HEAD` (the `head.pt` of the run that won so far). It keeps the windows with a score ≥ 0.5 in `work/feat_mined.npy`. Training then takes 128 of each batch's 576 `speech` windows from them, so the batch size stays the same. These two ratios are set here, before the runs, and are not tuned. `mine` writes `mined: <count>` to its log; with 0 windows ≥ 0.5 it writes an empty file, training keeps the mix without mining, and that is a valid result, not a failure.
+- **Steps:**
+  1. Local: the code above, with its tests; push; green CI.
+  2. Smoke: `WW_SMALL=1 WW_DEV_ONLY=1 WW_MLS_TRAIN_FILES=all WW_MUSAN_TRAIN=1 WW_MINE=1`, with `WW_CACHE` set to R0's smoke folder and `WW_MINE_HEAD` to the head of R0's smoke, so the cache restore and the provenance drop run here first. It ends in `ALLDONE`, and `cache_drop:` lists `feat_speech.npy` only.
+  3. Before R1, re-estimate it and write it here, from R0's speech-pass parts written in T24: R0's MLS part × R1's MLS file count (every MLS file of the training readers, R0's `work/split.json`) ÷ R0's MLS file count (its `feats.log`), plus R0's FLEURS train and LibriSpeech parts, which R1 spends again unscaled, plus R1's other parts. Only then apply the limit: block 1 = T24's smoke and R0 (from their `stage.txt`) + this task's smoke + that R1 estimate + R2's 1.5 h ‡. If block 1 passes the ≈ 13 h approved in D4, R1 waits for the owner (BLOQUEIO).
+  4. R1: `WW_DEV_ONLY=1 WW_MLS_TRAIN_FILES=all WW_MUSAN_TRAIN=1 WW_CACHE=<R0's save folder>`. `run_info.txt` must have `cache_drop: feat_speech.npy`.
+  5. Choose between R0 and R1 by the protocol's rule, and write it here.
+  6. R2: the chosen recipe plus `WW_MINE=1`, with `WW_DEV_ONLY=1`, `WW_CACHE` set to the chosen run's save folder (`cache_drop:` empty) and `WW_MINE_HEAD` to its `head.pt`. Choose between R2 and the winner of step 5, and write it here.
+- **Acceptance:**
+  - [ ] Tests: `all` takes every file of the training readers and none of a held-out reader; the MUSAN train slice shares no file with the dev and test slices; `mine` keeps only windows ≥ 0.5 and opens no dev or test file (synthetic features and a fake scorer); the defaults give R0's file lists.
+  - [ ] Batch tests (fake feature arrays): every batch has 256 positives and 1,024 negatives (256 `neg`, 128 `sent`, 64 `noise` and 576 `speech` slots), in R0, R1, R2 and R1 + R2. The 576 slots are 576 `feat_speech` (R0); 64 `feat_musan` + 512 `feat_speech` (R1); 128 `feat_mined` + 448 `feat_speech` (R2 on R0); 128 + 64 + 384 (R2 on R1). With an empty `feat_mined.npy`, the batch is the mix without mining, and nothing fails.
+  - [ ] Stub test of T27's call from a mining winner: a fake R2 save folder (`work.tar` with a dev base shard, `feat_mined.npy` and their records, `head.pt`, the ONNX and `report.json`) as `WW_CACHE` and `WW_HEAD`, and a fake R0 save folder (`test.tar` with a test base shard, its sha256 file, and a `report.json` whose `shards_sha256` lists that shard) as `WW_TEST_CACHE`, with R2's variables (`WW_MINE=1` and its `WW_MINE_HEAD`) and without `WW_DEV_ONLY`: neither `mine` nor `train` is called, `cache_drop:` is empty, the test shard is in `work/` before `eval`, and T22's three hash checks run before `eval`, each against the `report.json` of its own flag's folder.
+  - [ ] The smoke ends in `ALLDONE`, its log gives the count of R1 training files (all from training readers) and the `mined:` count, its `cache_drop:` is `feat_speech.npy`, and its `report.json` has no test key.
+  - [ ] The re-estimate of step 3, from R0's measured MLS part and its FLEURS train and LibriSpeech parts (T24), is written here before R1 ran; if block 1 passed ≈ 13 h, the owner's approval is written too.
+  - [ ] R1 and R2 end in `ALLDONE`, their `report.json` has no test key and R0's dev `shards_sha256`, and their dev numbers are written here with the command, the date and the machine.
+  - [ ] Each run changes one variable against the run it is compared with.
+  - [ ] The choice between R0, R1 and R2 is written here, and it cites dev numbers only.
+- **Not in scope:** the test; a second variable in the same run.
+- **Test command:** local, `.venv/bin/python -m pytest -q tests/test_mining.py tests/test_negatives.py tests/test_run_all.py`; each run, `tail -1 stage.txt`, `grep -E '^(WW_DEV_ONLY|cache|cache_drop)' run_info.txt`, `grep -c '"test' out/report.json` (expected `0`) and `grep '^mined:' mine.log`.
+- **Colab T4:**
+  - smoke ≈ 0.3 h ‡ (T06's smoke took 15.7 min †, on other paths);
+  - R1 ≈ 4 h ‡, a provisional hypothesis. R1 rebuilds `feat_speech.npy` whole, from FLEURS train, every MLS file of the training readers (about 137 h ‡) and LibriSpeech when it downloaded, because a changed `WW_MLS_TRAIN_FILES` drops it (T22); only the MLS part grows. Two illustrative projections, not the rule: scaling all of v1's real-speech feature time (5225 s †, `feats.log:17`, on about 37 h of MLS, `ww.py:70`) by the MLS hours gives 5225 × 137 / 37 / 3600 = 5.37 h ‡, and block 1 = 6.8 + 0.3 + 5.37 + 1.5 = 13.97 h ‡ before R1's other parts. Both scale the FLEURS train and LibriSpeech parts too, which those 5225 s include (`speech_files`, `ww.py:164-178`; `cmd_feats`, `ww.py:409-424`) and which do not grow, and v1's pool hours were not recorded. Step 3's rule, on R0's measured parts, replaces them before R1 starts;
+  - R2 ≈ 1.5 h ‡.
+- **Gate:** GPU (block 1, approved in D4)
+- **Depends on:** T24
+
+## T26. R3: more timbres by voice cloning (dev only)
+
+- **Goal:** more training timbres, the lever for v1's spread of recall per voice.
+- **Runs only if:** D3 holds, O1 is done (the key is a Colab secret), and the owner approved block 2 (D4). Otherwise T26 is skipped, and T27 uses the best of R0–R2.
+- **Files (local part):**
+  - `ww.py`: the Common Voice download, a cloning part of `gen`, and the speaker lists;
+  - `colab/setup.sh`: the pinned cloning package;
+  - `tests/test_clone.py` (new);
+  - `colab/run_all.sh` and `tests/test_run_all.py`: T27's rule for a failed Common Voice download (T27, step 2);
+  - `THIRD_PARTY.md`: rows for the cloning model and for Common Voice pt, before the run.
+- **Behavior:**
+  - Chatterbox Multilingual clones Common Voice pt speakers (CC0) from one reference clip each.
+  - The speakers are drawn with `np.random.default_rng(1203)` over the sorted Common Voice speaker ids and split with no overlap: train, 50 speakers × 160 clips (80 positives and 80 hard negatives); dev, 5 speakers × 120 positives; test, 10 speakers × 120 positives. That is 9,800 clips: R3 makes the 8,600 of train and dev, and T27 makes the 1,200 of test if R3 won (T27, step 2), because R3 is dev-only (protocol). The clones go into their own clip files (`work/clips_<kind>_<split>_clone*.npz`); the TTS clip files stay as they are. In small mode: 5 train speakers × 16 clips and 1 dev speaker × 12 clips, and no test speaker. The tenth applies only to the train speakers (50 to 5) and to the clips of each train and dev speaker (160 to 16, 120 to 12). The dev and test speaker counts are set apart: 1 dev speaker, the explicit minimum, since a tenth of 5 would be half a speaker; and 0 test speakers, because a smoke makes no test clip (protocol; T22).
+  - The cloned dev and test voices are measured in supplementary streams (`stream_<split>_extra_<i>.npz`), as their own rows, with labels `clone_<split>_<i>`, never a Common Voice id; the base streams and the targets do not change (protocol).
+  - The Common Voice dev and test clips are measured in supplementary streams too, as their own source rows (protocol); T26 writes their hours before its smoke. Common Voice and cloning are separate switches, so the Common Voice streams can run without clones. Which run builds which supplementary stream follows T26's case (T27, step 2).
+- **Steps:**
+  1. Local: the code, the tests and the licence rows; push; green CI.
+  2. Smoke: `WW_SMALL=1 WW_DEV_ONLY=1`, with cloning on and the draw seed 1203, run as `timeout 36m bash colab/run_all.sh` (36 min = 2 × its 0.3 h ‡). It measures the seconds per clip, and that number replaces the 1.5 s ‡ below. The cloning stops here, and the reason is written here (D3's fallback), if the smoke fails, hits the time limit, or measures more than 3.0 s per clip (2 × the 1.5 s ‡, the same factor as "every ‡ doubles" in the totals).
+  3. R3: `WW_DEV_ONLY=1` on the recipe that T25 chose, plus the cloned voices, with `WW_CACHE` set to the chosen run's save folder. `cache_drop:` must list `feat_neg.npy` and `feat_pos.npy` only: their clip files gained the clone files, and the TTS clip files are untouched (T22's table).
+  4. Keep or drop R3 by the protocol's rule, and write it here.
+- **Acceptance.** The boxes depend on how far T26 gets; the task records which case it is.
+  - **Skipped before any work** (D3, O1 or block 2 missing): the reason is written here; no clone or Common Voice path ran in any run; T27 uses the best of R0–R2 and builds no supplementary stream.
+  - **Local part done** (every other case):
+    - [ ] Tests: no Common Voice speaker is in two splits, and the draw is the same on every call; with a fake synthesizer, the draw gives 50, 5 and 10 speakers, each train speaker 80 positives and 80 hard negatives, each dev and test speaker 120 positives, and a dev-only run makes no test clone; in small mode the draw gives 5, 1 and 0 speakers; with Common Voice on and cloning off, no clone is made; a failed Common Voice download (stub) in a run with `WW_HEAD` set makes no clone, builds and scores no supplementary stream, and the run still ends in `ALLDONE`, and in a run without `WW_HEAD` it ends the run in `FAILED`; the key is read only from the environment and is never printed.
+    - [ ] The licence rows are in `THIRD_PARTY.md` before the commit of any run.
+    - [ ] No reference clip, clone or speaker id is in the repo or leaves `$WW_SAVE`; the docs hold counts only.
+  - **Cloning stopped at the smoke:**
+    - [ ] The reason, and the seconds per clip if the smoke measured them, are written here, and so is whether the Common Voice download worked. R3 does not run (T27, step 2, says what T27 builds).
+  - **R3 ran:**
+    - [ ] The smoke measured ≤ 3.0 s per clip within its time limit, and the number is written here.
+    - [ ] R3 ends in `ALLDONE` with no test key and with R0's dev `shards_sha256`; its dev numbers and the keep-or-drop choice are written here.
+- **Not in scope:** publishing any clone or clip.
+- **Test command:** local, `.venv/bin/python -m pytest -q tests/test_clone.py tests/test_run_all.py`; the smoke and R3, the run checks of T25.
+- **Colab T4:**
+  - smoke ≈ 0.3 h ‡ (time limit 36 min);
+  - R3 ≈ 5.7 h ‡: 3.6 h of synthesis (8,600 clips × 1.5 s ‡), 0.7 h ‡ of features, 0.9 h ‡ of training and dev, and 0.5 h ‡ of setup. The 1,200 test clones (0.5 h ‡) are in T27, and only if R3 won.
+- **Gate:** GPU, DONO (D3, O1 and block 2)
+- **Depends on:** T25, D3, O1, D4 block 2
+
+## T27. Final: best dev recipe, test #2, export, bench
+
+- **Goal:** the v2 result, from test #2.
+- **Runs only after:** the owner approved block 2 (D4).
+- **Files:** none in the repo during the run. The results go to `$WW_SAVE`; T28 commits the small text files.
+- **Steps:**
+  1. Before the run, write here the recipe that T25 (and T26, if R3 ran) chose on dev with its variables, T26's case, the save folder of the chosen run, and the sha256 of its `head.pt` and `<name>.onnx`.
+  2. A full run without `WW_DEV_ONLY`, as T07, with the chosen run's variables as written in step 1 (`WW_MINE` and `WW_MINE_HEAD` too, if R2 won, so `cache_drop:` stays empty), with `WW_CACHE` and `WW_HEAD` set to the chosen run's save folder, and with `WW_TEST_CACHE` set to R0's (T22): for the base recipe (the chosen run's cached files and head) it mines, trains and rebuilds nothing, and it scores R0's test base stream. Its supplementary streams follow T26's recorded case, one case per run, and the head of `WW_HEAD` scores them all:
+     - **T26 skipped before any work:** none, and T27 tries no Common Voice download.
+     - **Cloning stopped at the smoke, or R3 ran and lost:** Common Voice on, cloning off. T27 tries the Common Voice download itself, whatever T26's smoke recorded about it, and makes no clone, since no kept recipe uses one. If the download works, T27 builds the Common Voice dev and test streams.
+     - **R3 won:** R3's variables turn on cloning and Common Voice. R3's cache holds the dev clones and the dev Common Voice clips. T27 downloads Common Voice again (`data/` is not cached, T22); if the download works, `gen` makes only the 1,200 test clones (R3 is dev-only), and T27 builds the test streams.
+     - **In the last two cases, if T27's Common Voice download fails,** the run goes on and still ends in `ALLDONE`: it makes no clone, builds no supplementary stream and scores none, the ones restored from R3's cache included, and it scores the base streams as in the first case. The failure is written here, and T27's Common Voice and clone rows read `not run`, with the reason.
+  3. TFLite as T08: `export_tflite.py mel`, `head`, then `check out/check.wav --reference out/reference.json`. Then `python ww.py bench` again, for the TFLite sizes, and copy `out/bench.json`, `export.log`, `out/reference.json` and the three `.tflite` files (`models/melspectrogram_1760.tflite`, `models/embedding_model.tflite` and `out/<name>_head.tflite`) to `$WW_SAVE`: these commands run after `ALLDONE`, so `save()` never sees them (T08 step 3).
+- **Acceptance:**
+  - [ ] The run ends in `ALLDONE`, and `export.log` has `disparos iguais: sim`.
+  - [ ] The test scored the chosen checkpoint: `report.json`'s `head_sha256` and `onnx_sha256` and `run_info.txt`'s `head:` and `onnx:` equal the values of step 1, `threshold_from_val` and `patience_from_val` equal the chosen run's, and `cache_drop:` is empty.
+  - [ ] The test set is R0's: `test_cache: restored <sha256>` equals the `test.tar` sha256 written in T24; the test and dev `shards_sha256` equal R0's; the test's `recall_by_voice` has the five test voices, with `n` 120 each.
+  - [ ] The supplementary streams are those of T26's case in step 2, and the case is written here, with whether T27's own Common Voice download worked when the case tries one.
+  - [ ] The target table is filled for this run: pass, goal or fail on each row that has a tier, and the real-voice row filled from O2 or `not run`.
+  - [ ] The `bench.json` in `$WW_SAVE` lists the bytes of the three `.tflite` files, and each equals `stat -c %s` of that file in `$WW_SAVE`.
+  - [ ] The sha256 values in `wake.json` match the files in `$WW_SAVE`.
+  - [ ] The command, date, machine and SHA are written here. Nothing was changed after the test numbers were seen; a result below pass is reported as it is.
+- **Not in scope:** re-tuning after the test; a third test run.
+- **Test command:** `tail -1 stage.txt`, `grep 'disparos iguais' export.log`, `grep -E '^(head|onnx|cache|cache_drop|test_cache):' run_info.txt`, `sha256sum` of the three files that `wake.json` names, compared with its `sha256` values, and `stat -c '%n %s' "$WW_SAVE"/*.tflite`, compared with `bench.json` in `$WW_SAVE`.
+- **Colab T4:** ≈ 2.1 h (+ 0.5 h ‡ if R3 won), from the parts:
+  - setup and data ≈ 0.16 h † (T07: 39 s + 8m43s; `data/` is not cached);
+  - MUSAN download and cut ≈ 0.3 h ‡;
+  - the two cache unpacks ≈ 0.1 h ‡;
+  - `gen`, `feats`, `mine` and `train` for the base recipe (the chosen run's cached files and head): none (the cache and `WW_HEAD` skip them), and the base streams are restored, not built; the only `gen` work in T27 is the 1,200 test clones, in the R3-won case alone (last line);
+  - the dev and test batch curves ≈ 0.05 h ‡ (T07 logged no time for them apart);
+  - `bench`, `sample` and the second `bench` ≈ 0.1 h ‡;
+  - the three cache packs (`work.tar` twice, `test.tar` once, T22) ≈ 0.1 h ‡;
+  - `openwakeword.Model` pass ≈ 1.23 h: 1.196 h † + 0.033 h ‡ of windows, as T24;
+  - export ≈ 0.02 h † (T08's 64 s);
+  - by T26's case (step 2): only if R3 won and the download worked, the 1,200 test clones ≈ 0.5 h ‡ (× 1.5 s ‡), a part no other case has; whenever Common Voice runs, about 3 min † per hour of dev stream built here and 6 min † per hour of test stream (T24's rates; T26 sets the hours), outside the totals. The Common Voice download is outside them too, and it is not measured yet: the first run that downloads it writes its duration apart, in its task.
+- **Gate:** GPU, DONO (block 2)
+- **Depends on:** T25, T26 (done or skipped), D4 block 2
+
+## T28. RESULTS, README, claims audit, leak checks
+
+- **Goal:** the v2 result is in the docs, and every number is backed by its run.
+- **Files:**
+  - `RESULTS.md`: a "jabuti v2" section with the target table, the R0 and final test numbers, the dev numbers of every run, and each choice;
+  - `README.md`: what to expect, the "not run" list, the new variables and outputs;
+  - `THIRD_PARTY.md`: the rows from T21 and T26;
+  - `results/jabuti-v2/r0/` and `results/jabuti-v2/final/`: `report.json`, `run_info.txt`, `stage.txt`, `bench.json`, `wake.json`, copied as the runs wrote them. No `split.json`, reader list, Common Voice id or other private record of a run;
+  - `tests/test_results.py` (new);
+  - this plan's records.
+- **Acceptance:**
+  - [ ] Every number has its command, date and machine; what did not run says "not run".
+  - [ ] The "not run" list is updated: real people stay "not run" unless O2 ran (and then counts only); a phone run stays "not run".
+  - [ ] No model file, clone or Common Voice clip is committed (`git ls-files`).
+  - [ ] `tests/test_results.py` reads every committed `results/jabuti-v2/*/*.json` and fails on any string, key or value, that is not on its allow-list (the report keys, the source names, the voice names of `ww.py`, `clone_<split>_<i>`, the file names in `wake.json`, sha256 values and the `phrase`), and on any list of integers (a reader list would be one). It is green, so the committed JSON holds counts and those labels only.
+  - [ ] Claims audit as in T11. Checks 1–4 of T12 on `HEAD` give no hit outside the allowed cases, and the reviewer runs check 5.
+  - [ ] `.venv/bin/python -m pytest -q` is green, and CI is green on the pushed tip.
+- **Not in scope:** real-voice numbers if O2 has not run.
+- **Test command:** `.venv/bin/python -m pytest -q`; checks 1–4 as T18's c7 runs them, against the last commit before T28; `git ls-files | grep -cE '\.(onnx|pt|tflite|wav|mp3|opus|flac|npz|npy)$'` (expected `0`, as on `480d65c`).
+- **Gate:** none. Whoever pushes decides when (AGENTS.md).
+- **Depends on:** T27
+
+## T29. Clean feature chain check (optional, recommended)
+
+- **Goal:** find out whether the two shared feature models can be rebuilt from sources with a clear licence.
+- **Files:** `clean_chain.py` (new, next to `diag.py`) and `tests/test_clean_chain.py` (new).
+- **Behavior:** rebuild the mel spectrogram as code, and convert Google's Apache 2.0 `speech_embedding` (Kaggle `google/speech-embedding`, cited in `THIRD_PARTY.md:34`). Compare both with the two openWakeWord files on a 3-min wav. The comparison is one function, tested on two small arrays.
+- **Acceptance:**
+  - [ ] The maximum difference of each is printed and written here, with the command, the date and the machine.
+  - [ ] If both are ≤ 1e-4 on the 3-min wav, the licence path is written down for the owner. If not, "no clean chain" is written.
+- **Not in scope:** switching the pipeline over.
+- **Test command:** `.venv/bin/python -m pytest -q tests/test_clean_chain.py`; on Colab, `python clean_chain.py <3-min wav>`.
+- **Colab:** ≈ 0.5 h ‡ on a CPU with AVX (for TensorFlow). Kaggle may need a sign-in: not confirmed. It is outside block 1, so it needs the owner's approval (D4).
+- **Gate:** GPU, DONO (the spend)
+- **Depends on:** —
+
+## v2 risks
+
+- **Test leakage.** v1's test stream was already seen. Mitigation: T19 freezes the targets first, choices use dev only, and the test runs twice by plan.
+- **Colab CPU.** `feats` took 2h00m42s in T07, and that run did not record `nproc`. Mitigation: the T22 cache, and a runtime with more cores (`run_info.txt` records `nproc` since T14).
+- **RAM.** Longer streams: shards of ≤ 8.5 h (T21). The MLS part of R1's speech features grows about 3.7 times (about 137 h against about 37 h ‡); the FLEURS train and LibriSpeech parts do not grow.
+- **Few MLS readers** in the FA sets (42 train readers in all). Mitigation: the speaker count next to the hours, and Common Voice after O1.
+- **The repo is public.** The v2 docs name no other project of the owner. Checks 1–4 run before every push, and the reviewer runs check 5.
+- **Upstream licence.** If openWakeWord changes its README licence or answers its licence issues (#313, #338, #346, #348, #357), T15 is read again.
+- **Cloning model:** retired upstream, and every clone is watermarked (D3).
+
+## v2 out of scope
+
+- Re-tuning after a test number is seen; a third test run.
+- Publishing any model, clone or dataset (AGENTS.md).
+- Real recordings in the repo; any phone run.
+- int8 quantization; switching to the clean feature chain (T29 only measures).
+- A new word (D2); DiPCo.
