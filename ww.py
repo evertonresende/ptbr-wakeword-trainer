@@ -1306,12 +1306,13 @@ def write_stream_shards(split, x, events, texts, sources, small):
 
     Nenhum caminho de falha apaga arquivo. Uma interrupção antes da troca do manifesto deixa sem
     referência o que esta tentativa gravou (shards, `.emb.npz`, o temporário do manifesto), e o
-    manifesto segue citando a geração anterior. Uma interrupção depois da troca efetiva, antes de
-    a varredura terminar, deixa o manifesto citando a geração nova; sem referência fica o que a
-    varredura não chegou a apagar: a geração anterior e as sobras de tentativas mais antigas.
+    manifesto segue como estava: cita a geração anterior, ou não existe numa primeira
+    publicação. Uma interrupção depois da troca efetiva, antes de a varredura terminar, deixa o
+    manifesto citando a geração nova; sem referência fica o que a varredura não chegou a apagar:
+    a geração anterior e as sobras de tentativas mais antigas.
     Nos dois casos nenhum leitor vê esses arquivos, e a publicação seguinte que termina bem
-    remove os que ficaram sem referência. Assim o manifesto em disco sempre cita uma geração
-    inteira, a anterior ou a nova.
+    remove os que ficaram sem referência. Assim o manifesto em disco, quando existe, sempre cita
+    uma geração inteira, a anterior ou a nova.
     """
     max_n = stream_shard_seconds(small)
     parts = audio_shards(x, max_n)
