@@ -254,6 +254,40 @@ def test_extracao_do_musan_nao_traz_a_pasta_speech():
         assert not keep(ruim), ruim
 
 
+def test_licenca_ilegivel_mas_presente_derruba_a_musica_toda(tmp_path):
+    # Um identificador que não é uma licença conhecida não é uma licença verificável: a faixa
+    # não pode ser classificada, e a música inteira cai (só NC e ND, legíveis, tiram uma faixa).
+    base = str(tmp_path)
+    _musan_tree(base, {"music/m0.wav": "CC BY 4.0", "music/m1.wav": "licença especial da casa",
+                       "music/m2.wav": "CC BY 4.0", "music/m3.wav": "CC BY-SA 4.0"})
+    with _Root(base, _fake_seconds):
+        music, noise, kept = ww._musan_files()
+    assert music == [] and kept is False and len(noise) == 4
+
+
+def test_campo_de_licenca_do_registro_com_campos_a_mais(tmp_path):
+    # O registro traz outros campos além da licença (autor, título…), em qualquer coluna: vale o
+    # campo que é um identificador de licença, e o resto não vira parte dele.
+    base = str(tmp_path)
+    _musan_tree(base, {"music/m0.wav": "CC BY 4.0\tAutora Qualquer\tFaixa 1",
+                       "music/m1.wav": "Autor Qualquer\tCC BY-NC 4.0\tFaixa 2",
+                       "music/m2.wav": "CC0 1.0\tuma nota",
+                       "music/m3.wav": "Public Domain\tum outro campo"})
+    with _Root(base, _fake_seconds):
+        music, noise, kept = ww._musan_files()
+    assert kept is True
+    assert sorted(os.path.basename(f) for f in music) == ["m0.wav", "m2.wav", "m3.wav"]
+
+
+def test_registro_pela_chave_sem_extensao(tmp_path):
+    # A chave do registro pode ser o nome sem extensão.
+    base = str(tmp_path)
+    _musan_tree(base, {f"m{i}": "CC BY 4.0" for i in range(4)})
+    with _Root(base, _fake_seconds):
+        music, noise, kept = ww._musan_files()
+    assert kept is True and len(music) == 4
+
+
 def test_extracao_do_musan_guarda_o_license_sem_extensao_da_musica(monkeypatch, tmp_path):
     # O corpus tem um arquivo `LICENSE` (sem extensão) por subdiretório de música e ruído. A
     # extração descartava esses e aceitava um `speech/.../LICENSE.txt`, que não é da música.

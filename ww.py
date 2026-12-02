@@ -512,8 +512,23 @@ def _musan_license_ok(text):
     return "nc" not in toks and "nd" not in toks
 
 
+def _musan_license_field(fields):
+    """O campo de licença de um registro: o primeiro que é um identificador de licença conhecido.
+
+    O registro pode trazer outros campos (autor, título…) em qualquer coluna. Sem nenhum campo
+    reconhecido, devolve o texto todo, que `_musan_license_id` lê como desconhecido.
+    """
+    for field in fields:
+        if _musan_license_id(field) is not None:
+            return field
+    return " ".join(fields)
+
+
 def _musan_license_map():
-    """Licença por arquivo, lida das notas do arquivo; vazio = não deu para ler."""
+    """Licença por arquivo, lida das notas do arquivo; vazio = não deu para ler.
+
+    A chave do registro é o nome do arquivo, com ou sem extensão, ou o caminho dele.
+    """
     out = {}
     for note in _musan_notes():
         try:
@@ -531,10 +546,9 @@ def _musan_license_map():
             if len(parts) < 2:
                 continue
             name = parts[0].strip("\"'")
-            if not name.lower().endswith(AUDIO_EXT):
-                continue
-            lic = " ".join(parts[1:]).strip("\"'")
-            for key in (name, os.path.basename(name)):
+            lic = _musan_license_field([x.strip("\"'") for x in parts[1:]])
+            base = os.path.basename(name)
+            for key in (name, base, os.path.splitext(base)[0]):
                 out.setdefault(key, lic)
     return out
 
@@ -543,8 +557,9 @@ def _musan_files():
     """(músicas com licença lida e permitida, ruídos, música foi mantida?).
 
     A licença é lida por arquivo nas notas do próprio MUSAN. Uma licença legível e proibida
-    (NC, ND) tira só aquela faixa; uma faixa **sem** licença legível tira a música inteira,
-    porque ela não pode ser classificada (protocolo v2).
+    (NC, ND) tira só aquela faixa; uma faixa **sem** licença verificável (sem registro, ou com
+    um identificador que não é uma licença conhecida) tira a música inteira, porque ela não
+    pode ser classificada (protocolo v2).
     """
     music_dir, noise_dir = _musan_dirs()
     music = _audio_in(music_dir)
@@ -557,7 +572,9 @@ def _musan_files():
         name = os.path.basename(f)
         val = lic.get(name)
         if val is None:
-            return [], noise, False  # uma música sem licença legível derruba a música toda
+            val = lic.get(os.path.splitext(name)[0])
+        if val is None or _musan_license_id(val) is None:
+            return [], noise, False  # uma música sem licença verificável derruba a música toda
         if not _musan_license_ok(val):
             continue  # licença legível e proibida: sai só esta faixa
         kept.append(f)
