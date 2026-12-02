@@ -377,6 +377,17 @@ def test_clipe_de_clone_nao_derruba_o_stream_do_dev(monkeypatch, tmp_path, capsy
     assert "stream_val.json" in _nomes_do_work(base) and "stream_fixture.json" in _nomes_do_work(base)
 
 
+def test_manifesto_ilegivel_no_work_restaurado_cai_sem_quebrar_o_drop(monkeypatch, tmp_path, capsys):
+    base = str(tmp_path)
+    _work_com_registros(monkeypatch, base)
+    with open(os.path.join(base, "work", "stream_val.json"), "w", encoding="utf-8") as f:
+        f.write("[nao json")
+    caiu = _derruba(monkeypatch, base, capsys)
+    assert "stream_val.json" in caiu  # o arquivo mudou: o sha256 não é o do registro
+    assert not [n for n in _nomes_do_work(base) if n.startswith("stream_val")]  # e leva os shards junto
+    assert any(n.startswith("stream_fixture") for n in _nomes_do_work(base))  # o fixture não depende dele
+
+
 def test_artefato_oficial_de_teste_nunca_e_candidato_ao_drop(monkeypatch, tmp_path, capsys):
     base = str(tmp_path)
     _work_com_registros(monkeypatch, base)

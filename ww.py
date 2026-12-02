@@ -2167,7 +2167,9 @@ def cmd_drop(small):
     """
     os.makedirs(path("work"), exist_ok=True)
     present = sorted(n for n in os.listdir(path("work")) if _ARTIFACT.match(n) and not is_test_artifact(n))
-    groups = [[n] + [x for x in _manifest_names(n[len("stream_"):-len(".json")]) if x in present]
+    # O grupo de um stream é o manifesto e os shards do split, pelo nome: um manifesto ilegível não esconde
+    # os shards, e eles caem com ele.
+    groups = [[n] + [x for x in present if re.match(rf"^stream_{n[len('stream_'):-len('.json')]}_[0-9a-f]+_\d+\.npz$", x)]
               for n in present if re.match(r"^stream_[a-z]+\.json$", n)]
     drop = stale_files(_read_prov(path("work", PROV_FILE)), present, lambda n: provenance_values(n, small),
                        lambda n: sha256_file(path("work", n)), groups)
