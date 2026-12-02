@@ -129,7 +129,7 @@ def montar_artefatos(base):
         escrever(os.path.join(base, "models", nome), "x")
 
 
-def rodar(base, small=False, fail=None, save=None, mtime=None, gen_parts=None, **extra):
+def rodar(base, small=False, fail=None, save=None, mtime=None, gen_parts=None, log=None, **extra):
     """`extra` leva as outras variáveis do script: dev_only=True, cache=<pasta>, test_cache=<pasta>, head=<pasta>.
     `mtime` é a data que o python falso dá ao que escreve em out/ (ver STUB_MTIME)."""
     env = dict(os.environ)
@@ -153,10 +153,11 @@ def rodar(base, small=False, fail=None, save=None, mtime=None, gen_parts=None, *
     for nome, valor in extra.items():
         if valor:
             env["WW_" + nome.upper()] = "1" if valor is True else valor
-    return subprocess.run(
-        ["bash", os.path.join(base, "colab", "run_all.sh")],
-        cwd=base, env=env, capture_output=True, text=True,
-    )
+    cmd = ["bash", os.path.join(base, "colab", "run_all.sh")]
+    if log:  # como o comando documentado: `nohup bash colab/run_all.sh > <log> 2>&1`, sem terminal
+        with open(os.path.join(base, log), "w", encoding="utf-8") as f:
+            return subprocess.run(cmd, cwd=base, env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT)
+    return subprocess.run(cmd, cwd=base, env=env, capture_output=True, text=True)
 
 
 def stages(base):
@@ -633,6 +634,31 @@ def test_os_gen_de_mais_partes_e_o_gen007_do_usuario_nao_se_confundem(tmp_path):
             assert open(os.path.join(destino, n), "rb").read() == d, (modo, n)
         if modo != "recusa":
             assert {f"gen{i}.log" for i in range(8)} <= set(lista(destino)), modo
+
+
+def test_o_diagnostico_do_run_e_publicado_byte_a_byte_como_no_run_log(tmp_path):
+    # `nohup bash colab/run_all.sh > run.log 2>&1`: o que o script diz (o motivo de uma recusa, o erro do tar ou do
+    # ww.py) ia para o run.log e, antes da regra dos registros, para o destino. Agora o script o guarda num log
+    # da execução, `run_all.log`, e o publica. Um run_all.log e um run.log antigos, preparados antes, não vazam.
+    # Cada recusa roda várias vezes: a cópia tem que ter a última linha, e não só a que já tinha chegado ao arquivo.
+    for i in range(12):
+        base, destino = str(tmp_path / f"run{i}"), str(tmp_path / f"save{i}")
+        montar(base)
+        escrever(os.path.join(base, "run.log"), "OLD run.log\n")
+        escrever(os.path.join(base, "run_all.log"), "OLD run_all.log\n")
+        r = rodar(base, save=destino, log="run.log", cache=str(tmp_path / "sem-cache"))
+        assert r.returncode != 0
+        run_log = open(os.path.join(base, "run.log"), "rb").read()
+        assert b"WW_CACHE" in run_log and b"OLD" not in run_log, run_log
+        assert open(os.path.join(destino, "run_all.log"), "rb").read() == run_log, i
+        assert "run.log" not in lista(destino), i
+        assert not any(b"OLD" in open(os.path.join(destino, n), "rb").read() for n in lista(destino)), i
+    # o run que dá certo e o que falha em uma etapa também publicam o log (vazio quando não houve diagnóstico)
+    for modo, extra in (("alldone", {}), ("falha", {"fail": "ww.py eval"})):
+        base, destino = str(tmp_path / f"run-{modo}"), str(tmp_path / f"save-{modo}")
+        montar(base)
+        rodar(base, save=destino, log="run.log", **extra)
+        assert open(os.path.join(destino, "run_all.log"), "rb").read() == open(os.path.join(base, "run.log"), "rb").read(), modo
 
 
 def test_nome_da_palavra_que_nao_e_texto_valido_nao_vira_nome_de_arquivo(tmp_path):

@@ -27,10 +27,13 @@ info() { echo "$*" >> run_info.txt; }
 # falha também sai); os arquivos de out/, só depois de a etapa terminar bem. O que já estava em out/ ou o que
 # um run anterior deixou nunca entra, qualquer que seja a data do arquivo. O registro e o progresso recomeçam a
 # cada run (abaixo).
-pub=(stage.txt run_info.txt)
+pub=(stage.txt run_info.txt run_all.log)
 # O que vale a pena guardar fora do runtime: o registro, o progresso, os logs e os arquivos pequenos que o
 # export e o check precisam depois. Só copia o que este run registrou e que existe.
 save() {
+  # O log do run (abaixo) é gravado por um processo à parte: devolve o stderr ao terminal e espera o tee acabar,
+  # senão a cópia perde as últimas linhas.
+  if [ -n "${tee_pid:-}" ]; then exec 2>&3; wait "$tee_pid" 2>/dev/null || true; tee_pid=; fi
   [ -n "${WW_SAVE:-}" ] || return 0
   mkdir -p "$WW_SAVE" 2>/dev/null || { echo "WW_SAVE não pôde ser criado" >&2; return 0; }
   for f in "${pub[@]}"; do
@@ -88,6 +91,10 @@ fi
 # Nada da execução anterior entra no que este run publica. O progresso e o registro recomeçam aqui
 # (o stage.txt só cresce, e o save() copiava o de antes junto).
 rm -f stage.txt run_info.txt
+# O que o script diz no stderr (o motivo de uma recusa, o erro do tar ou do `ww.py cache`) também vai para o
+# run_all.log, que o save() publica: no comando com `nohup ... > run.log`, o run.log fica na pasta da execução
+# e some com o runtime. Só começa aqui, depois das recusas de pasta, que não escrevem nada nem publicam nada.
+exec 3>&2; : > run_all.log; exec 2> >(tee run_all.log >&3); tee_pid=$!
 # O nome do ONNX da palavra (out/<nome>.onnx), lido do JSON dela só com a biblioteca padrão: o ww.py importa
 # módulos que o setup instala, e isto roda antes dele. Quem publica (WW_SAVE) ou copia a cabeça (WW_HEAD) o usa;
 # sem um nome válido, o ONNX fica de fora.
