@@ -1458,7 +1458,7 @@ The text is ready to send as it is.
 - **Acceptance:**
   - [x] The target table, the protocol (dev and test sources, hours, licences and speakers; the operating-point rule; "the test runs twice"), D2–D4, O1–O2 and T20–T29 are in this part.
   - [x] No earlier commit records a v2 run: v2 had not started at `480d65c`.
-  - [ ] Whoever pushes has pushed it, and CI is green on the pushed SHA.
+  - [x] Whoever pushes has pushed it, and CI is green on the pushed SHA. (2026-12-02: the reviewer approved `5fb2577` after three correction rounds, and whoever pushes pushed it that day; `tests.yml` run `46788097665` concluded `success` on that SHA.)
 - **Report (run by the planner on the local development VM, Python 3.12.3, pytest 9.2.0; first on 2026-12-01, then on 2026-12-02 after each of three review rounds, on the corrected text, whose SHA cannot be cited here because this line is inside it):** `.venv/bin/python -m pytest -q` → `42 passed in 4.83s` (2026-12-02, after the third round). Checks 1–4 of T12, as T18's c7 counts them (the tree with this part, `480d65c`, and the lines this part adds), gave the same values every time: `0 0 0`, `6 6 0`, `2 2 0` and `27 27 0`. Check 5 is the reviewer's, with its list outside git; it was not run here.
 - **Test command:** `.venv/bin/python -m pytest -q`, then checks 1–4 as T18's c7 runs them, against `480d65c`.
 - **Gate:** none. Whoever pushes decides when (AGENTS.md).
