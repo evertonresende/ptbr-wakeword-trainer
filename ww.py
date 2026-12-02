@@ -423,34 +423,37 @@ def _audio_in(d):
     return sorted(out)
 
 
-def musan_member(name):
-    """O que a extração do MUSAN guarda: música, ruído e as notas de licença do próprio arquivo.
+def _is_note(base):
+    """Nome de uma nota do arquivo (`LICENSE`, `LICENSE.txt`, `README`…), com ou sem extensão."""
+    stem, ext = os.path.splitext(base.lower())
+    return stem.startswith(("license", "licence", "copying", "readme", "notes")) and ext in ("", ".txt", ".md")
 
-    A pasta `speech` fica fora: a fala do MUSAN não é negativo de fala real, e misturá-la
-    mudaria o que os pisos medem. As notas de licença do MUSAN ficam na raiz do arquivo.
+
+def musan_member(name):
+    """O que a extração do MUSAN guarda: música, ruído e as notas de licença da música e do ruído.
+
+    A pasta `speech` fica fora, com as notas dela: a fala do MUSAN não é negativo de fala real, e
+    misturá-la mudaria o que os pisos medem. Cada subdiretório de música e de ruído tem o seu
+    `LICENSE` (sem extensão), e o arquivo tem notas na raiz; todas ficam.
     """
-    low = name.lower().replace("\\", "/")
-    parts = [p for p in low.split("/") if p]
-    if not parts:
+    parts = [p for p in name.lower().replace("\\", "/").split("/") if p]
+    if not parts or "speech" in parts:
         return False
     base = parts[-1]
-    note = base.startswith(("license", "licence", "copying", "readme", "notes")) and \
-        base.endswith((".txt", ".md", ".md5"))
-    if note:
-        return True
-    if not any(p in ("music", "noise") for p in parts):
-        return False
-    return base.endswith(AUDIO_EXT) or base.endswith((".txt", ".md5"))
+    inside = any(p in ("music", "noise") for p in parts[:-1])
+    if _is_note(base):
+        return inside or len(parts) <= 2
+    return inside and base.endswith(AUDIO_EXT + (".txt", ".md5"))
 
 
 def _musan_notes():
-    """As notas de licença que vêm no próprio arquivo do MUSAN."""
+    """As notas de licença que vêm no próprio arquivo do MUSAN (a pasta `speech` não conta)."""
+    root = path("data", "musan")
     out = []
-    for base, _, names in os.walk(path("data", "musan")):
-        for n in names:
-            low = n.lower()
-            if low.startswith(("license", "licence", "copying", "readme", "notes")):
-                out.append(os.path.join(base, n))
+    for base, _, names in os.walk(root):
+        if "speech" in os.path.relpath(base, root).lower().replace("\\", "/").split("/"):
+            continue
+        out += [os.path.join(base, n) for n in names if _is_note(n)]
     return sorted(out)
 
 

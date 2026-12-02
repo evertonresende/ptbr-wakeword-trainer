@@ -254,6 +254,49 @@ def test_extracao_do_musan_nao_traz_a_pasta_speech():
         assert not keep(ruim), ruim
 
 
+def test_extracao_do_musan_guarda_o_license_sem_extensao_da_musica(monkeypatch, tmp_path):
+    # O corpus tem um arquivo `LICENSE` (sem extensão) por subdiretório de música e ruído. A
+    # extração descartava esses e aceitava um `speech/.../LICENSE.txt`, que não é da música.
+    membros = {
+        "musan/LICENSE": "raiz", "musan/README": "leia-me",
+        "musan/music/fma/LICENSE": "a", "musan/music/fma/ANNOTATIONS": "b",
+        "musan/music/fma/music-fma-0001.wav": "x", "musan/noise/free-sound/LICENSE": "c",
+        "musan/noise/free-sound/noise-0001.wav": "x",
+        "musan/speech/librivox/LICENSE": "d", "musan/speech/librivox/LICENSE.txt": "e",
+        "musan/speech/librivox/speech-0001.wav": "x", "musan/speech/LICENSE.txt": "f",
+    }
+    monkeypatch.setattr(ww.urllib.request, "urlopen", lambda url, timeout=None: _tar_gz(membros))
+    destino = str(tmp_path / "musan")
+    ww.untar_stream("sem-rede", destino, ww.musan_member)
+    no_disco = {os.path.relpath(os.path.join(b, n), destino).replace(os.sep, "/")
+                for b, _, ns in os.walk(destino) for n in ns}
+    assert no_disco == {
+        "musan/LICENSE", "musan/README", "musan/music/fma/LICENSE",
+        "musan/music/fma/music-fma-0001.wav", "musan/noise/free-sound/LICENSE",
+        "musan/noise/free-sound/noise-0001.wav"}  # ANNOTATIONS não é nota, e nada de speech/
+
+
+def test_nota_de_licenca_de_speech_nao_licencia_musica(tmp_path):
+    # `_musan_notes` lê o `LICENSE` sem extensão da música e ignora o que veio de `speech/`:
+    # uma nota de fala que cita uma faixa não pode dar licença a uma música sem nota própria.
+    base = str(tmp_path)
+    musan = _musan_tree(base, {}, musica=3)
+    os.remove(os.path.join(musan, "LICENSE.txt"))
+    with open(os.path.join(musan, "music", "LICENSE"), "w", encoding="utf-8") as f:
+        f.write("m0.wav\tCC BY 4.0\nm1.wav\tCC BY 4.0\n")  # sem extensão, na pasta da música
+    os.makedirs(os.path.join(musan, "speech"))
+    with open(os.path.join(musan, "speech", "LICENSE.txt"), "w", encoding="utf-8") as f:
+        f.write("m2.wav\tCC BY 4.0\n")
+    with _Root(base, _fake_seconds):
+        music, noise, kept = ww._musan_files()
+    assert music == [] and kept is False  # m2 ficou sem nota legível: a música toda cai
+    with open(os.path.join(musan, "music", "LICENSE"), "a", encoding="utf-8") as f:
+        f.write("m2.wav\tCC BY 4.0\n")
+    with _Root(base, _fake_seconds):
+        music, noise, kept = ww._musan_files()
+    assert kept is True and len(music) == 3  # o LICENSE sem extensão da música é lido
+
+
 def test_musica_do_musan_vem_so_de_music_e_noise(tmp_path):
     # Mesmo que uma árvore tenha `speech/`, o seletor e a extração não olham para lá: a fala
     # do MUSAN mudaria o que os pisos medem.
