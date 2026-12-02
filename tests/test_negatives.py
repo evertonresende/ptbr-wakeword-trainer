@@ -378,6 +378,11 @@ def _musica_com_faixas(tmp_path, nome, faixas, linhas):
     base = str(tmp_path / nome)
     musan = _musan_tree(base, {}, musica=3)
     for faixa in faixas:
+        if faixa.startswith("."):
+            # O `soundfile` não acha o formato de `....wav` nem de `.wav` pelo nome: uma cópia de
+            # `m0.wav`, porque só o nome conta.
+            shutil.copy(os.path.join(musan, "music", "m0.wav"), os.path.join(musan, "music", faixa))
+            continue
         _wav(os.path.join(musan, "music", faixa))
     with open(os.path.join(musan, "LICENSE.txt"), "w", encoding="utf-8") as f:
         f.write("".join(f"m{i}.wav\tCC BY 4.0\n" for i in range(3)) + "".join(f"{x}\n" for x in linhas))
@@ -391,6 +396,9 @@ def test_ponto_de_dentro_do_nome_e_parte_do_nome_da_faixa(tmp_path):
     # A nota válida `m3.alt` deixava `m3.alt.wav` sem registro (a música toda caía), o conflito
     # entre `m3.alt.wav` e `m3.alt` não era visto, e `m3.alt` ou `m3.mp3` licenciavam `m3.wav`.
     # O registro nomeia a faixa pelo nome dela, com ou sem a extensão de áudio, e só assim.
+    # Rodada 5: o nome sem extensão vinha de `splitext`, que não vê extensão depois de pontos do
+    # começo (`....wav` ficava inteiro). A nota `...` não nomeava `....wav`: a válida deixava a
+    # faixa sem registro, e a de licença diferente não era vista.
     casos = {
         "valida": (["m3.alt.wav"], ["m3.alt\tCC BY 4.0"], True),
         "conflito": (["m3.alt.wav"], ["m3.alt.wav\tCC BY 4.0", "m3.alt\tCC BY-NC 4.0"], False),
@@ -398,11 +406,28 @@ def test_ponto_de_dentro_do_nome_e_parte_do_nome_da_faixa(tmp_path):
         "outra_faixa_existe": (["m3.wav", "m3.alt.wav"],
                                ["m3.alt.wav\tCC BY 4.0", "m3.alt\tCC BY 4.0"], False),
         "outra_extensao": (["m3.wav"], ["m3.mp3\tCC BY 4.0"], False),
+        "so_pontos_valida": (["....wav"], ["...\tCC BY 4.0"], True),
+        "so_pontos_conflito": (["....wav"], ["....wav\tCC BY 4.0", "...\tCC BY-NC 4.0"], False),
     }
     for nome, (faixas, linhas, fica) in casos.items():
         musicas, kept, ruidos = _musica_com_faixas(tmp_path, nome, faixas, linhas)
         esperado = sorted(["m0.wav", "m1.wav", "m2.wav"] + faixas) if fica else []
         assert kept is fica and musicas == esperado and ruidos == 4, nome
+
+
+def test_nome_sem_extensao_tira_a_extensao_que_a_descoberta_reconhece(tmp_path):
+    # O nome sem extensão tira a extensão de áudio que a descoberta reconhece (sem caixa) e guarda
+    # a caixa do nome: `M3.WAV` vira `M3`. `.wav` fica sem nome sem extensão e só é nomeado pelo
+    # nome inteiro; um registro de nome vazio (`music/`) não nomeia faixa. As quatro ficam.
+    casos = {
+        "extensao_em_maiusculas": (["M3.WAV"], ["M3\tCC BY 4.0"]),
+        "so_extensao": ([".wav"], [".wav\tCC BY 4.0"]),
+        "so_extensao_e_nome_vazio": ([".wav"], [".wav\tCC BY 4.0", "music/\tCC BY-NC 4.0"]),
+    }
+    for nome, (faixas, linhas) in casos.items():
+        musicas, kept, ruidos = _musica_com_faixas(tmp_path, nome, faixas, linhas)
+        esperado = sorted(["m0.wav", "m1.wav", "m2.wav"] + faixas)
+        assert kept is True and musicas == esperado and ruidos == 4, nome
 
 
 def test_registro_que_nomeia_mais_de_uma_faixa_nao_licencia_nenhuma(tmp_path):
@@ -418,6 +443,9 @@ def test_registro_que_nomeia_mais_de_uma_faixa_nao_licencia_nenhuma(tmp_path):
                           ["m3\tCC BY 4.0", "m3.wav\tCC BY 4.0", "m3.flac\tCC BY 4.0"], False),
         "nome_inteiro_e_sem_extensao": (["m3.wav", "m3.wav.flac"],
                                         ["m3.wav\tCC BY 4.0", "m3.wav.flac\tCC BY 4.0"], False),
+        # `...` nomeia `....wav` e `....flac`: os pontos do começo são do nome.
+        "so_pontos": (["....wav", "....flac"],
+                      ["...\tCC BY 4.0", "....wav\tCC BY 4.0", "....flac\tCC BY 4.0"], False),
         # O contraponto: cada registro nomeia uma faixa só, e as cinco ficam.
         "um_por_faixa": (["m3.wav", "m3.flac"], ["m3.wav\tCC BY 4.0", "m3.flac\tCC BY 4.0"], True),
         "um_por_faixa_sem_extensao": (["m3.wav", "m3.wav.flac"],

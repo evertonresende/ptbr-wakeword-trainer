@@ -414,12 +414,17 @@ def _musan_dirs():
     return (music[0] if music else None), (noise[0] if noise else None)
 
 
+def _audio_ext(name):
+    """A extensão de áudio do nome (uma de `AUDIO_EXT`, sem caixa), ou "" quando não é áudio."""
+    return next((e for e in AUDIO_EXT if name.lower().endswith(e)), "")
+
+
 def _audio_in(d):
     if not d:
         return []
     out = []
     for base, _, names in os.walk(d):
-        out += [os.path.join(base, n) for n in names if n.lower().endswith(AUDIO_EXT)]
+        out += [os.path.join(base, n) for n in names if _audio_ext(n)]
     return sorted(out)
 
 
@@ -562,14 +567,18 @@ def _musan_license_map(names):
 
     O nome do registro, sem pasta e como está escrito, nomeia a faixa de mesmo nome ou a de
     mesmo nome sem a extensão de áudio: `music/m0.wav`, `m0.wav` e `m0` nomeiam `m0.wav`. O ponto
-    de dentro do nome é do nome: `m3.alt` nomeia `m3.alt.wav`, nunca `m3.wav`. Um registro que
-    nomeia mais de uma faixa descoberta (`m3` com `m3.wav` e `m3.flac`) não diz de qual é: todas
-    ficam sem licença verificável. Registros da mesma faixa com licenças diferentes também: nenhum
-    vale mais que o outro, e a ordem das notas não decide. Faixa sem registro fica fora do mapa.
+    de dentro do nome é do nome: `m3.alt` nomeia `m3.alt.wav`, nunca `m3.wav`. A extensão que sai
+    é a que a descoberta reconhece (`_audio_ext`), e a caixa do nome fica: `...` nomeia `....wav`,
+    `M3` nomeia `M3.WAV`, e `.wav`, sem nada antes da extensão, só é nomeado pelo nome inteiro.
+    Um registro que nomeia mais de uma faixa descoberta (`m3` com `m3.wav` e `m3.flac`) não diz de
+    qual é: todas ficam sem licença verificável. Registros da mesma faixa com licenças diferentes
+    também: nenhum vale mais que o outro, e a ordem das notas não decide. Faixa sem registro fica
+    fora do mapa.
     """
     named = {}
     for n in names:
-        for k in {n, os.path.splitext(n)[0]}:
+        short = n[:len(n) - len(_audio_ext(n))]
+        for k in {n, short} if short else {n}:
             named.setdefault(k, set()).add(n)
     out = {}
     for note in _musan_notes():
