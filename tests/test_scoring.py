@@ -398,7 +398,7 @@ def test_streams_grava_o_texto_de_cada_fala_junto_do_evento(tmp_path=None):
     # O texto de cada fala entra no npz do stream, paralelo aos eventos, na ordem em que o
     # build_stream os insere (o clipe é identificado pelo primeiro valor do áudio).
     base = str(tmp_path) if tmp_path else tempfile.mkdtemp()
-    raiz, fala, ler, posicionar, emb = ww.ROOT, ww.speech_files, ww.read, ww.place, ww.stream_embeddings
+    raiz, fala, ler, posicionar, emb = ww.ROOT, ww.speech_files, ww.read, ww.place, ww.stream_embeddings_shards
     ww.ROOT = base
     ww.speech_files = lambda role, small: [os.path.join(base, f"{i}.wav") for i in range(3)]
     ww.read = lambda f: np.zeros(4800, np.float32)
@@ -409,8 +409,12 @@ def test_streams_grava_o_texto_de_cada_fala_junto_do_evento(tmp_path=None):
         return np.zeros(n, np.float32)
 
     ww.place = posicionar_falso
-    ww.stream_embeddings = lambda F, x: (np.zeros((len(x) // ww.FRAME, 96), np.float32),
-                                         (np.arange(len(x) // ww.FRAME) + 1) * ww.FRAME / ww.SR)
+
+    def embeddings_falsos(shards, **kw):
+        n = sum(len(s["x"]) for s in shards) // ww.FRAME
+        return np.zeros((n, 96), np.float32), (np.arange(n) + 1) * ww.FRAME / ww.SR
+
+    ww.stream_embeddings_shards = embeddings_falsos
     base_kind = {"pos": 1000, "neg": 2000, "sent": 3000}
     os.makedirs(os.path.join(base, "work"), exist_ok=True)
     for kind, inicio in base_kind.items():
@@ -421,7 +425,8 @@ def test_streams_grava_o_texto_de_cada_fala_junto_do_evento(tmp_path=None):
                  text=np.array([f"{kind}{j}" for j in range(n)]))
     try:
         st = ww.streams(False, splits=("val",))["val"]
-        textos = json.loads(str(np.load(os.path.join(base, "work", "stream_val.npz"))["texts"]))
+        shard0 = ww.stream_shard_files("val")[0]
+        textos = json.loads(str(np.load(shard0)["texts"]))
         assert len(textos) == len(st["events"]) == len(colocados) == 6
         for (kind, _, _, voice), texto, valor in zip(st["events"], textos, colocados):
             j = valor - base_kind[kind]
@@ -429,7 +434,7 @@ def test_streams_grava_o_texto_de_cada_fala_junto_do_evento(tmp_path=None):
             assert voice == f"voz:{kind}{j}"
     finally:
         ww.ROOT, ww.speech_files, ww.read, ww.place = raiz, fala, ler, posicionar
-        ww.stream_embeddings = emb
+        ww.stream_embeddings_shards = emb
 
 
 def test_diag_usa_o_texto_gravado_e_ignora_os_clipes_do_disco(tmp_path=None):

@@ -4,21 +4,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np, ww
 
 
-def event_texts(d, events):
-    """O texto gravado de cada fala, na ordem dos eventos, ou None quando o cache não o tem.
-
-    A ordem dos clipes não tem como ser refeita depois do fato: a lista de fundo e os clipes
-    do momento mudam a permutação, e dois clipes da mesma voz podem trocar de posição sem
-    mudar a sequência de tipos e vozes. Por isso o texto de uma parecida só aparece quando
-    veio no mesmo arquivo do stream; num cache anterior a isso ele fica indisponível, e as
-    vozes gravadas nos eventos continuam valendo.
-    """
-    if "texts" not in d.files:
-        return None
-    texts = json.loads(str(d["texts"]))
-    return texts if len(texts) == len(events) else None
-
-
 def per_voice_hits(events, trig, tol=1.0):
     """Acerto e total por (tipo, voz) nos eventos já normalizados."""
     hit, tot = collections.Counter(), collections.Counter()
@@ -32,17 +17,17 @@ if __name__ == "__main__":
     import torch
     split = sys.argv[1]
     sys.argv = [sys.argv[0]]
-    d = np.load(ww.path("work", f"stream_{split}.npz"))
-    events = ww.normalize_events(json.loads(str(d["events"])))  # cache v1: sem voz
-    texts = event_texts(d, events)
+    st = ww.load_stream(split)  # shards (ou o cache v1, um arquivo só)
+    events = st["events"]
+    texts = st["texts"] if st["texts"] is not None and len(st["texts"]) == len(events) else None
     net = ww.build_head()
     net.load_state_dict(torch.load(ww.path("out", "head.pt")))
     net.eval()
-    sc, times = ww.batch_scores(net, d["emb"].astype(np.float32), d["times"])
+    sc, times = ww.batch_scores(net, st["emb"], st["times"])
     pick = json.load(open(ww.path("out", "val_pick.json")))["val"] or {"thr": 0.99, "patience": 4}
     for thr, pat in ((pick["thr"], pick["patience"]), (0.9, 3), (0.8, 3)):
         trig = ww.triggers(sc, times, thr, patience=pat)
-        r = ww.score_stream(sc, times, events, float(d["hours"]), thr, patience=pat)
+        r = ww.score_stream(sc, times, events, st["hours"], thr, patience=pat, sources=st.get("sources"))
         print(f"\n{split} limiar {thr} paciência {pat}: recall {r['recall'] * 100:.1f}%, {r['fa_per_h']:.2f} FA/h, parecidas {r['hard_neg_fired'] * 100:.1f}%")
         if any(e[3] is None for e in events):
             # O cache v1 não gravou voz: não há recorte por voz nem texto a atribuir.

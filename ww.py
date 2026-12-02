@@ -13,6 +13,7 @@ que o treino nunca ouviu. A nota final é por streaming, como no celular: blocos
 `openwakeword.Model`, com as palavras inseridas em horas de fala real.
 """
 import argparse
+import bisect
 import glob
 import json
 import multiprocessing as mp
@@ -78,9 +79,19 @@ URLS = {
     "base": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/{f}",
     "fleurs": "https://huggingface.co/datasets/google/fleurs/resolve/main/data/pt_br/{f}",
     "mls": "https://dl.fbaipublicfiles.com/mls/mls_portuguese_opus.tar.gz",
+    "musan": ["https://openslr.org/resources/17/musan.tar.gz", "https://us.openslr.org/resources/17/musan.tar.gz"],
     "libri": ["https://openslr.elda.org/resources/12/dev-clean.tar.gz", "https://us.openslr.org/resources/12/dev-clean.tar.gz",
               "https://www.openslr.org/resources/12/dev-clean.tar.gz"],
 }
+AUDIO_EXT = (".wav", ".flac", ".mp3", ".ogg", ".opus")
+# Pisos dos negativos base, em horas, depois de todos os filtros e sem TTS (protocolo v2).
+FLOORS = {"val": 12.0, "test": 24.0}
+SMALL_FLOORS = {"val": 0.4, "test": 0.8}
+READER_CAP_H = 4.0  # um leitor dá no máximo 4 h a um split
+SMALL_PART_H = 0.1  # cada parte do small é limitada a 0,1 h
+SMALL_SHARD_H = 0.1
+SHARD_H = 8.5
+MUSAN_SLICE_H = 2.0
 
 
 def p(*a):
@@ -134,7 +145,373 @@ def untar_stream(url, dest, keep=lambda name: True):
                 t.extract(m, dest, filter="data")
 
 
-def cmd_data(small):
+def file_seconds(fn):
+    """Duração real do arquivo, em segundos (os pisos contam o áudio depois dos filtros)."""
+    info = sf.info(fn)
+    return float(info.frames) / info.samplerate
+
+
+def files_hours(files):
+    return sum(file_seconds(f) for f in files) / 3600
+
+
+def take_whole(files, cap_h):
+    """Arquivos inteiros, na ordem dada, até o teto em horas.
+
+    O último arquivo é explícito: se ele levaria o total acima do teto, ele **não** entra, e os
+    arquivos seguintes também não. Assim um leitor dá no máximo 4,0 h ao split (ou 0,1 h no
+    small) e o que sobra daquele leitor não é usado em lugar nenhum.
+    """
+    chosen, total = [], 0.0
+    for f in files:
+        s = file_seconds(f) / 3600
+        if total + s > cap_h + 1e-12:
+            break
+        chosen.append(f)
+        total += s
+    return chosen, total
+
+
+def _has_word(text):
+    return SPOKEN in (text or "").lower()
+
+
+def _fleurs_texts(sub):
+    """O transcrito de cada wav, pelo nome do arquivo no tsv do split."""
+    out = {}
+    fn = path("data", "fleurs", f"{sub}.tsv")
+    if not os.path.exists(fn):
+        return out
+    with open(fn, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) < 3:
+                continue
+            name = next((p for p in parts if p.lower().endswith(".wav")), None) or parts[0] + ".wav"
+            out[os.path.basename(name)] = parts[2]
+    return out
+
+
+def _fleurs_files(sub):
+    """Wavs do FLEURS cujo transcrito não tem a palavra (o áudio de dev não é usado na v2)."""
+    texts = _fleurs_texts(sub)
+    fs = glob.glob(path("data", "fleurs", sub, "*.wav"))
+    return sorted(f for f in fs if not _has_word(texts.get(os.path.basename(f), "")))
+
+
+def fleurs_speakers(sub):
+    """Quantos falantes o tsv do FLEURS carrega, ou None quando ele não traz a coluna.
+
+    O tsv não tem cabeçalho; pelo formato do FLEURS a última coluna é o id do falante. Só
+    contamos quando todas as linhas têm essa coluna numérica e há mais de um id: na dúvida,
+    `None` (a fonte "sem ids de falante").
+    """
+    fn = path("data", "fleurs", f"{sub}.tsv")
+    if not os.path.exists(fn):
+        return None
+    ids = set()
+    with open(fn, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) < 8 or not parts[-1].strip().isdigit():
+                return None
+            ids.add(parts[-1].strip())
+    return len(ids) if len(ids) > 1 else None
+
+
+def _mls_texts(sub):
+    """transcripts.txt do MLS: chaves por caminho, nome e stem, porque o formato varia."""
+    out = {}
+    for fn in glob.glob(path("data", "mls", "*", sub, "transcripts.txt")):
+        with open(fn, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) < 2:
+                    continue
+                key = parts[0].strip().replace("\\", "/")
+                text = "\t".join(parts[1:]).strip()
+                for name in (key, os.path.basename(key), os.path.splitext(os.path.basename(key))[0]):
+                    out.setdefault(name, text)
+    return out
+
+
+def _mls_text(fn, texts):
+    stem = os.path.splitext(os.path.basename(fn))[0]
+    parts = os.path.normpath(fn).replace("\\", "/").split("/")
+    cands = [stem]
+    if "audio" in parts:
+        i = parts.index("audio")
+        tail = parts[i + 1:]
+        if len(tail) >= 2:
+            tail_stem = os.path.splitext(tail[-1])[0]
+            cands += ["/".join(tail[:-1] + [tail_stem]), "_".join(tail[:-1] + [tail_stem])]
+    for c in cands:
+        if c in texts:
+            return texts[c]
+    return ""
+
+
+def _mls_files(sub):
+    """Opus (e os wav dos testes) do MLS cujo transcrito não tem a palavra."""
+    texts = _mls_texts(sub)
+    fs = []
+    for ext in ("*.opus", "*.wav"):
+        fs += glob.glob(path("data", "mls", "*", sub, "audio", "*", "*", ext))
+    return sorted(f for f in fs if not _has_word(_mls_text(f, texts)))
+
+
+def _reader_of(fn):
+    parts = os.path.normpath(fn).replace("\\", "/").split("/")
+    if "audio" in parts:
+        i = parts.index("audio")
+        if i + 1 < len(parts):
+            return parts[i + 1]
+    return None
+
+
+def _reader_files(rid, sub="train"):
+    texts = _mls_texts(sub)
+    fs = []
+    for ext in ("*.opus", "*.wav"):
+        fs += glob.glob(path("data", "mls", "*", sub, "audio", str(rid), "*", ext))
+    return sorted(f for f in fs if not _has_word(_mls_text(f, texts)))
+
+
+def _libri_files():
+    return sorted(glob.glob(path("data", "libri", "LibriSpeech", "dev-clean", "*", "*", "*.flac")))
+
+
+def source_of_path(fn):
+    """A fonte de um arquivo de fala real (o placar por fonte e o log do `feats` usam isto)."""
+    pth = os.path.normpath(fn).replace("\\", "/").lower()
+    for name in ("fleurs", "mls", "musan", "libri"):
+        if f"/{name}/" in pth:
+            return name
+    return "real"
+
+
+def _reader_ids():
+    """Os leitores do MLS-train, como inteiros ordenados (o protocolo ordena assim)."""
+    ids = set()
+    for f in _mls_files("train"):
+        rid = _reader_of(f)
+        if rid is not None:
+            ids.add(rid)
+    try:
+        return sorted(ids, key=int)
+    except ValueError:
+        return sorted(ids)
+
+
+# ---------------------------------------------------------------- MUSAN
+def _musan_dirs():
+    music = sorted(glob.glob(path("data", "musan", "**", "music"), recursive=True))
+    noise = sorted(glob.glob(path("data", "musan", "**", "noise"), recursive=True))
+    return (music[0] if music else None), (noise[0] if noise else None)
+
+
+def _audio_in(d):
+    if not d:
+        return []
+    out = []
+    for base, _, names in os.walk(d):
+        out += [os.path.join(base, n) for n in names if n.lower().endswith(AUDIO_EXT)]
+    return sorted(out)
+
+
+def _musan_notes():
+    """As notas de licença que vêm no próprio arquivo do MUSAN."""
+    out = []
+    for base, _, names in os.walk(path("data", "musan")):
+        for n in names:
+            low = n.lower()
+            if low.startswith(("license", "licence", "copying", "readme", "notes")):
+                out.append(os.path.join(base, n))
+    return sorted(out)
+
+
+def _musan_license_ok(text):
+    """CC0, domínio público, CC BY ou CC BY-SA; nada de NC nem ND."""
+    t = " ".join((text or "").lower().split())
+    if not t:
+        return False
+    if any(bad in t for bad in ("by-nc", "by-nc-", "by-nd", "noncommercial", "non-commercial")):
+        return False
+    return bool(re.search(r"\bcc0\b|\bcc-0\b|public domain|\bcc[ -]by\b|\bcc[ -]by[ -]sa\b", t))
+
+
+def _musan_license_map():
+    """Licença por arquivo, lida das notas do arquivo; vazio = não deu para ler."""
+    out = {}
+    for note in _musan_notes():
+        try:
+            with open(note, encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+        except OSError:
+            continue
+        for line in lines:
+            s = line.strip().strip("\"'")
+            if not s or s.startswith("#"):
+                continue
+            parts = [x.strip() for x in re.split(r"\t+|\s{2,}", s) if x.strip()]
+            if len(parts) < 2:
+                parts = s.split(None, 1)
+            if len(parts) < 2:
+                continue
+            name = parts[0].strip("\"'")
+            if not name.lower().endswith(AUDIO_EXT):
+                continue
+            lic = " ".join(parts[1:]).strip("\"'")
+            for key in (name, os.path.basename(name)):
+                out.setdefault(key, lic)
+    return out
+
+
+def _musan_files():
+    """(músicas com licença lida e permitida, ruídos, música foi mantida?).
+
+    Se a licença de qualquer música não puder ser lida das notas do arquivo, a música inteira
+    é descartada e só o ruído entra (protocolo v2).
+    """
+    music_dir, noise_dir = _musan_dirs()
+    music = _audio_in(music_dir)
+    noise = _audio_in(noise_dir)
+    if not music:
+        return [], noise, False
+    lic = _musan_license_map()
+    kept = []
+    for f in music:
+        name = os.path.basename(f)
+        val = lic.get(name)
+        if val is None:
+            return [], noise, False  # uma música sem licença legível derruba a música toda
+        if not _musan_license_ok(val):
+            return [], noise, False
+        kept.append(f)
+    return sorted(kept), noise, bool(kept)
+
+
+def _split_musan(kept, small):
+    """Divide os arquivos do MUSAN por arquivo: dev, depois test, o resto train (seed 1202)."""
+    kept = sorted(kept)
+    order = [kept[i] for i in np.random.default_rng(1202).permutation(len(kept))]
+    target = SMALL_PART_H if small else MUSAN_SLICE_H
+    dev, test = [], []
+    hd = ht = 0.0
+    used = set()
+    for f in order:
+        s = file_seconds(f) / 3600
+        if hd < target and (not small or hd + s <= target + 1e-12):
+            dev.append(f)
+            hd += s
+            used.add(f)
+        elif ht < target and (not small or ht + s <= target + 1e-12):
+            test.append(f)
+            ht += s
+            used.add(f)
+    return dev, test, [f for f in order if f not in used]
+
+
+def _cap(files, cap_h, small):
+    return take_whole(sorted(files), cap_h)[0] if small else sorted(files)
+
+
+def _readers(files_by_reader, dev_base, test_base, small):
+    """O protocolo: leitores na ordem da seed 1201 completam os pisos, 4 h cada (0,1 h no small)."""
+    cap = SMALL_PART_H if small else READER_CAP_H
+    floors = SMALL_FLOORS if small else FLOORS
+    ids = _reader_ids()
+    order = [ids[i] for i in np.random.default_rng(1201).permutation(len(ids))]
+    dev, test = [], []
+    for rid in order:
+        if dev_base >= floors["val"] and test_base >= floors["test"]:
+            break
+        sel, h = take_whole(files_by_reader.get(rid, []), cap)
+        if dev_base < floors["val"]:
+            dev.append(rid)
+            dev_base += h
+        elif test_base < floors["test"]:
+            test.append(rid)
+            test_base += h
+    if dev_base < floors["val"] - 1e-9 or test_base < floors["test"] - 1e-9:
+        raise SystemExit(f"BLOQUEIO: leitores do MLS insuficientes (dev {dev_base:.2f} h, "
+                         f"test {test_base:.2f} h; pisos {floors['val']} e {floors['test']})")
+    return dev, test, dev_base, test_base
+
+
+def build_split(small):
+    """Monta os splits de dev/test, grava `work/split.json` e confere os pisos antes do `gen`."""
+    music, noise, music_kept = _musan_files()
+    dev_m, test_m, _ = _split_musan(music + noise, small)
+    fleurs_test = _cap(_fleurs_files("test"), SMALL_PART_H, small)
+    mls_dev = _cap(_mls_files("dev"), SMALL_PART_H, small)
+    mls_test = _cap(_mls_files("test"), SMALL_PART_H, small)
+    dev_base = files_hours(mls_dev) + files_hours(dev_m)
+    test_base = files_hours(fleurs_test) + files_hours(mls_test) + files_hours(test_m)
+
+    by_reader = {}
+    for f in _mls_files("train"):
+        rid = _reader_of(f)
+        if rid is not None:
+            by_reader.setdefault(rid, []).append(f)
+    dev_readers, test_readers, dev_base, test_base = _readers(by_reader, dev_base, test_base, small)
+
+    def mls_hours(own, readers):
+        cap = SMALL_PART_H if small else READER_CAP_H
+        return files_hours(own) + sum(take_whole(sorted(by_reader.get(r, [])), cap)[1] for r in readers)
+
+    def mls_speakers(own, readers):
+        return len({_reader_of(f) for f in own if _reader_of(f) is not None} | set(readers))
+
+    held = set(dev_readers) | set(test_readers)
+    train_files = [f for f in _mls_files("train") if _reader_of(f) not in held]
+    fleurs_spk = fleurs_speakers("test")
+    out = {
+        "small": bool(small),
+        "floors": dict(SMALL_FLOORS if small else FLOORS),
+        "train_readers": [r for r in _reader_ids() if r not in held],
+        "train_mls_files": len(train_files),
+        "fleurs_speaker_ids": fleurs_spk is not None,
+        "musan": {"music_kept": bool(music_kept), "music_files": len(music), "noise_files": len(noise)},
+        "val": {
+            "hours": dev_base,
+            "readers": dev_readers,
+            "musan": [os.path.relpath(f, ROOT) for f in dev_m],
+            "sources": {
+                "mls": {"hours": mls_hours(mls_dev, dev_readers),
+                        "speakers": mls_speakers(mls_dev, dev_readers)},
+                "musan": {"hours": files_hours(dev_m), "speakers": None},
+            },
+        },
+        "test": {
+            "hours": test_base,
+            "readers": test_readers,
+            "musan": [os.path.relpath(f, ROOT) for f in test_m],
+            "sources": {
+                "fleurs": {"hours": files_hours(fleurs_test), "speakers": fleurs_spk},
+                "mls": {"hours": mls_hours(mls_test, test_readers),
+                        "speakers": mls_speakers(mls_test, test_readers)},
+                "musan": {"hours": files_hours(test_m), "speakers": None},
+            },
+        },
+    }
+    os.makedirs(path("work"), exist_ok=True)
+    with open(path("work", "split.json"), "w", encoding="utf-8") as f:
+        json.dump(out, f, indent=1, ensure_ascii=False)
+    p(f"split: dev {dev_base:.2f} h, test {test_base:.2f} h, "
+      f"leitores {len(dev_readers)}+{len(test_readers)}")
+    return out
+
+
+def load_split():
+    fn = path("work", "split.json")
+    if not os.path.exists(fn):
+        return None
+    with open(fn, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def download_data(small):
     for v in PIPER:
         for ext in ("onnx", "onnx.json"):
             fetch(URLS["voices"].format(v=v, ext=ext), path("voices", f"pt_BR-{v}-medium.{ext}"))
@@ -150,8 +527,20 @@ def cmd_data(small):
         if not glob.glob(path("data", "fleurs", s, "*.wav")):
             untar_stream(URLS["fleurs"].format(f=f"audio/{s}.tar.gz"), path("data", "fleurs"))
         p("fleurs", s, len(glob.glob(path("data", "fleurs", s, "*.wav"))))
-    if not small and not glob.glob(path("data", "mls", "*", "test", "audio", "*")):
-        untar_stream(URLS["mls"], path("data", "mls"), lambda n: n.endswith(".opus"))
+    # O MLS entra também no small: o smoke tem que tocar os caminhos novos (T21).
+    if not glob.glob(path("data", "mls", "*", "test", "audio")):
+        untar_stream(URLS["mls"], path("data", "mls"),
+                     lambda n: n.endswith(".opus") or os.path.basename(n) in ("transcripts.txt", "speakers.txt"))
+    # MUSAN: música e ruído, com as notas de licença que vêm no arquivo.
+    if not glob.glob(path("data", "musan", "**", "noise"), recursive=True):
+        for url in URLS["musan"]:
+            try:
+                untar_stream(url, path("data", "musan"),
+                             lambda n: n.lower().endswith(AUDIO_EXT)
+                             or os.path.basename(n).lower().startswith(("license", "licence", "copying", "readme")))
+                break
+            except OSError as e:
+                p("MUSAN falhou em", url, e)
     # LibriSpeech (inglês) é opcional: o openslr.org às vezes não responde do Colab.
     for url in [] if small or glob.glob(path("data", "libri", "LibriSpeech", "dev-clean", "*")) else URLS["libri"]:
         try:
@@ -159,24 +548,36 @@ def cmd_data(small):
             break
         except OSError as e:
             p("LibriSpeech falhou em", url, e)
+
+
+def cmd_data(small):
+    download_data(small)
+    build_split(small)  # os pisos são conferidos aqui, antes de qualquer `gen`
     p("dados ok")
 
 
 def speech_files(role, small):
-    """Fala real por papel: train | val | test (FLEURS + MLS pt; LibriSpeech só no treino)."""
+    """Fala real por papel: train | val | test, já sem a palavra e com os leitores da v2."""
+    sp = load_split()
     sub = {"train": "train", "val": "dev", "test": "test"}[role]
-    fs = sorted(glob.glob(path("data", "fleurs", sub, "*.wav")))
-    ms = sorted(glob.glob(path("data", "mls", "*", sub, "audio", "*", "*", "*.opus")))
-    ls = sorted(glob.glob(path("data", "libri", "LibriSpeech", "dev-clean", "*", "*", "*.flac"))) if role == "train" else []
-    rng = np.random.default_rng(5)
-    ms = list(rng.permutation(ms))
     if role == "train":
-        ms = ms[:MLS_TRAIN_FILES]
-    elif role == "val":
-        ms = ms[:300]  # ~1,2 h
-    if small:
-        fs, ms, ls = fs[: {"train": 150, "val": 60, "test": 120}[role]], ms[:40], ls[:40]
-    return fs + ms + ls
+        fs = _fleurs_files("train")
+        allowed = set(sp["train_readers"]) if sp else None
+        ms = [f for f in _mls_files("train") if allowed is None or _reader_of(f) in allowed]
+        rng = np.random.default_rng(5)
+        ms = list(rng.permutation(ms))[:MLS_TRAIN_FILES]
+        ls = _libri_files()
+        if small:
+            fs, ms, ls = fs[:150], ms[:40], ls[:40]
+        return fs + ms + ls
+    out = [] if role == "val" else _cap(_fleurs_files("test"), SMALL_PART_H, small)
+    out += _cap(_mls_files(sub), SMALL_PART_H, small)
+    if sp:
+        cap = SMALL_PART_H if small else READER_CAP_H
+        for rid in sp[role]["readers"]:
+            out += take_whole(sorted(_reader_files(rid, "train")), cap)[0]
+        out += [path(rel) for rel in sp[role]["musan"]]
+    return out
 
 
 def sentences(role):
@@ -429,6 +830,28 @@ def parallel_windows(items, stride, pad=0, seed=0, per_job=100):
     return np.concatenate(parts)
 
 
+def source_time_split(items, wall_s):
+    """Divide o tempo de parede da passada de fala pela fração de segundos de áudio de cada fonte.
+
+    `items` é [(fonte, segundos)]; as fontes rodam ao mesmo tempo, então a parte de cada uma é
+    `wall_s` × a fração dela na soma dos segundos. A última recebe o resto, para as partes
+    fecharem exatamente o tempo de parede.
+    """
+    totals = {}
+    for src, sec in items:
+        d = totals.setdefault(src, {"files": 0, "seconds": 0.0})
+        d["files"] += 1
+        d["seconds"] += float(sec)
+    total = sum(d["seconds"] for d in totals.values())
+    out, acc, keys = {}, 0.0, list(totals)
+    for i, src in enumerate(keys):
+        d = totals[src]
+        part = wall_s * (d["seconds"] / total) if total > 0 and i < len(keys) - 1 else (wall_s - acc if total > 0 else 0.0)
+        acc += part
+        out[src] = {"files": d["files"], "seconds": d["seconds"], "part_s": part}
+    return out
+
+
 def cmd_feats(small, only=None):
     """Cada parte fica em work/feat_<parte>.npy (a fala real não depende das falas TTS: roda antes)."""
     train_speech = speech_files("train", small)
@@ -444,7 +867,16 @@ def cmd_feats(small, only=None):
 
     def speech():
         p(f"fala real: {len(train_speech)} arquivos em {WORKERS} processos…")
-        return parallel_windows(train_speech, stride=4, seed=10_000)
+        t0 = time.time()
+        out = parallel_windows(train_speech, stride=4, seed=10_000)
+        wall = time.time() - t0
+        # Cada fonte entra pela fração dos segundos de áudio dela: os jobs das fontes correm
+        # juntos, então o tempo de parede é dividido pela fração, não medido por fonte.
+        split = source_time_split([(source_of_path(f), file_seconds(f)) for f in train_speech], wall)
+        for src, d in split.items():
+            p(f"  fala {src}: {d['files']} arquivos, {d['seconds'] / 3600:.3f} h de áudio, "
+              f"{d['part_s']:.0f}s da passada")
+        return out
 
     def noise():
         rng = np.random.default_rng(8)
@@ -476,51 +908,152 @@ def cmd_feats(small, only=None):
 
 
 # ---------------------------------------------------------------- streams (val/test)
-def build_stream(split, small, rng):
+def build_stream_ex(split, small, rng):
     """Fala real do split com as falas TTS do split inseridas em horas conhecidas.
 
-    Devolve também o texto de cada fala, na ordem dos eventos: a voz sozinha não identifica o
-    clipe (dois clipes da mesma voz podem trocar de posição), então o texto tem que viajar
-    junto com o stream desde a criação.
+    Devolve `(x, eventos, textos, fontes)`. As fontes são os trechos de áudio real (fleurs, mls,
+    musan) e as falas TTS, para o placar por fonte. O texto de cada fala viaja junto porque a voz
+    sozinha não identifica o clipe (dois clipes da mesma voz podem trocar de posição).
     """
     files = list(rng.permutation(speech_files(split, small)))
     items = []
     for kind in ("pos", "neg", "sent"):
         fn = path("work", f"clips_{kind}_{split}.npz")
         clips, who = load_clips(fn)
-        items += [(kind, c, w, said) for c, w, said in zip(clips, who, load_texts(fn))]
+        said = load_texts(fn)
+        if kind in ("pos", "neg"):
+            for c, name in zip(clips, said):
+                # O piso de horas pressupõe clipe < 8 s: acima disso a conta de escuta não fecha.
+                if len(c) >= 8 * SR:
+                    raise SystemExit(f"clipe {kind} de {len(c) / SR:.2f} s (>= 8 s): {name}")
+        items += [(kind, c, w, t) for c, w, t in zip(clips, who, said)]
     items = [items[i] for i in rng.permutation(len(items))]
     bg = Backgrounds(files, rng, max_files=100)
-    parts, events, texts, t, k = [], [], [], 0, 0
+    parts, events, texts, sources, t, k = [], [], [], [], 0, 0
     tail = np.zeros(int(1.2 * SR), np.float32)  # pausa depois da fala (só o chiado)
 
-    def add(seg):  # chiado de microfone e int16 por pedaço: horas de áudio em float32 não cabem 3 vezes
+    def add(seg, src):  # chiado de microfone e int16 por pedaço: horas de áudio em float32 não cabem 3 vezes
         parts.append(to_int16(seg + colored_noise(len(seg), rng, 1.0) * 10 ** (-55 / 20)))
+        sources.append((t / SR, (t + len(seg)) / SR, src))
     for i, f in enumerate(files):
         x = read(f)
-        add(x / (np.abs(x).max() + 1e-9) * rng.uniform(0.1, 0.8))
+        add(x / (np.abs(x).max() + 1e-9) * rng.uniform(0.1, 0.8), source_of_path(f))
         t += len(x)
         while k < min((i + 1) * len(items) // len(files), len(items)):  # espalha por igual
             kind, w, voice, said = items[k]
             seg = place(w, bg, rng, n=len(w) + int(0.6 * SR), end_jitter=0)  # 0,6 s de fundo + fala
             events.append((kind, (t + len(seg) - 1.1 * len(w)) / SR, (t + len(seg)) / SR, voice))
             texts.append(said)
-            add(seg)
-            add(tail)
+            add(seg, "tts")
+            add(tail, "tts")
             t += len(seg) + len(tail)
             k += 1
-    return np.concatenate(parts), events, texts
+    return np.concatenate(parts), events, texts, sources
 
 
-def _stream_chunk(job):
+def build_stream(split, small, rng):
+    x, events, texts, _ = build_stream_ex(split, small, rng)
+    return x, events, texts
+
+
+def stream_shard_seconds(small):
+    return int((SMALL_SHARD_H if small else SHARD_H) * 3600 * SR)
+
+
+def audio_shards(x, max_samples):
+    """Corta o áudio em shards de armazenamento; nenhum shard guarda prefixo do anterior."""
+    return [x[i: i + max_samples] for i in range(0, len(x), max_samples)]
+
+
+def stream_shard_files(split):
+    """Os shards de um split, em ordem numérica (stream_<split>_<i>.npz)."""
+    pat = re.compile(rf"stream_{re.escape(split)}_(\d+)\.npz$")
+    fs = [f for f in glob.glob(path("work", f"stream_{split}_*.npz")) if pat.search(f)]
+    return sorted(fs, key=lambda f: int(pat.search(f).group(1)))
+
+
+def stream_shard_path(split, i):
+    """Shard `i`; no cache v1 (um arquivo só), o shard 0 é o arquivo sem índice."""
+    fn = path("work", f"stream_{split}_{i}.npz")
+    if os.path.exists(fn) or i != 0:
+        return fn
+    return path("work", f"stream_{split}.npz")
+
+
+def write_stream_shards(split, x, events, texts, sources, small):
+    """Grava o áudio em shards e depois seus embeddings, com os eventos em tempo do stream inteiro."""
+    max_n = stream_shard_seconds(small)
+    parts = audio_shards(x, max_n)
+    hours = len(x) / SR / 3600
+    starts, off = [], 0
+    for p in parts:
+        starts.append(off)
+        off += len(p)
+    paths = []
+    for i, p in enumerate(parts):
+        fn = path("work", f"stream_{split}_{i}.npz")
+        a, b = starts[i], starts[i] + len(p)
+        ev = [e for e in events if a <= int(round(e[1] * SR)) < b]
+        tx = [t for e, t in zip(events, texts) if a <= int(round(e[1] * SR)) < b]
+        src = [(max(s, a / SR), min(e, b / SR), name)
+               for s, e, name in sources if min(e, b / SR) > max(s, a / SR)]
+        np.savez(fn, x=p, offset=a, events=json.dumps(ev), texts=json.dumps(tx),
+                 sources=json.dumps(src), hours=hours)
+        paths.append(fn)
+    shards = load_audio_shards(paths)
+    emb, times = stream_embeddings_shards(shards)
+    # Cada quadro mora no shard que contém o fim do seu áudio; a série juntada fica na ordem do tempo.
+    idx = np.searchsorted(np.array(starts), times * SR, side="right") - 1
+    idx = np.clip(idx, 0, len(parts) - 1)
+    for i, fn in enumerate(paths):
+        d = np.load(fn)
+        np.savez(fn, x=d["x"], offset=d["offset"], events=d["events"], texts=d["texts"], sources=d["sources"],
+                 hours=d["hours"], emb=emb[idx == i].astype(np.float16), times=times[idx == i])
+    return paths
+
+
+def load_audio_shards(paths):
+    """Abre os shards (memmap no áudio) para as passadas lerem trechos sem carregar tudo."""
+    out = []
+    for fn in paths:
+        d = np.load(fn, mmap_mode="r")
+        out.append({"path": fn, "x": d["x"], "offset": int(d["offset"])})
+    out.sort(key=lambda s: s["offset"])
+    return out
+
+
+def read_span(shards, a, b):
+    """Lê [a, b) em amostras do stream inteiro, em ordem, dos shards que o contêm."""
+    out = []
+    for s in shards:
+        off, arr = int(s["offset"]), s["x"]
+        lo, hi = max(a, off) - off, min(b, off + len(arr)) - off
+        if hi > lo:
+            out.append(np.asarray(arr[lo:hi]))
+    return np.concatenate(out) if out else np.zeros(0, np.int16)
+
+
+def _stream_chunk_with(job, embed):
     seg, a, s = job
-    e = features(ncpu=1)._get_embeddings(seg)
+    e = embed(seg)
     end = a + 160 * (76 + 8 * np.arange(len(e)))  # fim do áudio de cada quadro
     keep = (end > s) | (a == 0)
     return e[keep], end[keep]
 
 
-def stream_embeddings(F, x, chunk=120 * SR, warm=4 * SR, phase=160, workers=int(os.environ.get("WW_STREAM_WORKERS", 3))):
+def _stream_chunk(job):
+    return _stream_chunk_with(job, lambda seg: features(ncpu=1)._get_embeddings(seg))
+
+
+def _stream_jobs(n, chunk, warm, phase, span):
+    """Os lotes da passada inteira, em coordenadas do stream inteiro (o `phase` é pulado uma vez)."""
+    for s in range(0, n, chunk):
+        a = max(0, s - warm)
+        yield (span(phase + a, phase + min(s + chunk, n)), a, s)
+
+
+def stream_embeddings(F, x, chunk=120 * SR, warm=4 * SR, phase=160,
+                      workers=int(os.environ.get("WW_STREAM_WORKERS", 3)), embed=None):
     """Embeddings do stream inteiro em pedaços paralelos; devolve (quadros, tempo do fim de cada quadro).
 
     `phase`: o streaming do openWakeWord (blocos de 80 ms) fica 160 amostras (1 quadro de mel) à
@@ -528,14 +1061,33 @@ def stream_embeddings(F, x, chunk=120 * SR, warm=4 * SR, phase=160, workers=int(
     valores ~13, medido). Sem isso a escolha de limiar na validação veria outra fase que o celular.
     """
     from concurrent.futures import ProcessPoolExecutor
-    # NÃO encurtar o pedaço: com 12 s o embedding já sai diferente da passada inteira (medido) e só os
-    # 120 s foram conferidos contra o streaming de verdade. A memória do ONNX cresce com a entrada:
-    # 6 processos de 120 s estouraram 8 GB, por isso menos processos aqui.
-    x = x[phase:]
-    jobs = [(x[max(0, s - warm): s + chunk], max(0, s - warm), s) for s in range(0, len(x), chunk)]
-    # processo novo por pedaço: o processo que fica vai juntando memória (medido 1,85 GB cada)
-    with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn"), max_tasks_per_child=1) as ex:
-        parts = list(ex.map(_stream_chunk, jobs))
+    n = len(x) - phase
+    jobs = list(_stream_jobs(n, chunk, warm, phase, lambda a, b: x[a:b]))
+    if workers <= 1 or embed is not None:
+        emb = embed or (lambda seg: features(ncpu=1)._get_embeddings(seg))
+        parts = [_stream_chunk_with(j, emb) for j in jobs]
+    else:
+        # NÃO encurtar o pedaço: com 12 s o embedding já sai diferente da passada inteira (medido) e só os
+        # 120 s foram conferidos contra o streaming de verdade. A memória do ONNX cresce com a entrada:
+        # 6 processos de 120 s estouraram 8 GB, por isso menos processos aqui.
+        # processo novo por pedaço: o processo que fica vai juntando memória (medido 1,85 GB cada)
+        with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn"), max_tasks_per_child=1) as ex:
+            parts = list(ex.map(_stream_chunk, jobs))
+    return np.concatenate([e for e, _ in parts]), (np.concatenate([t for _, t in parts]) + phase) / SR
+
+
+def stream_embeddings_shards(shards, chunk=120 * SR, warm=4 * SR, phase=160,
+                             workers=int(os.environ.get("WW_STREAM_WORKERS", 3)), embed=None):
+    """A mesma passada, lendo cada lote dos shards que o contêm (nenhum shard guarda prefixo)."""
+    from concurrent.futures import ProcessPoolExecutor
+    n = sum(len(s["x"]) for s in shards) - phase
+    jobs = list(_stream_jobs(n, chunk, warm, phase, lambda a, b: read_span(shards, a, b)))
+    if workers <= 1 or embed is not None:
+        emb = embed or (lambda seg: features(ncpu=1)._get_embeddings(seg))
+        parts = [_stream_chunk_with(j, emb) for j in jobs]
+    else:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn"), max_tasks_per_child=1) as ex:
+            parts = list(ex.map(_stream_chunk, jobs))
     return np.concatenate([e for e, _ in parts]), (np.concatenate([t for _, t in parts]) + phase) / SR
 
 
@@ -551,12 +1103,15 @@ def batch_scores(head, emb, times):
     return np.concatenate(out), times[15:]
 
 
-def model_scores(x, onnx_fn):
+def model_scores(x, onnx_fn, scorer=None):
     """O caminho do celular: `openwakeword.Model` em blocos de 80 ms."""
+    n = len(x) // FRAME
+    if scorer is not None:
+        sc = np.asarray(scorer(x), np.float32)[:n]
+        return sc, (np.arange(len(sc)) + 1) * FRAME / SR
     from openwakeword.model import Model
     m = Model(wakeword_models=[onnx_fn], inference_framework="onnx")
     key = list(m.models.keys())[0]
-    n = len(x) // FRAME
     sc = np.zeros(n, np.float32)
     for i in range(n):
         sc[i] = m.predict(x[i * FRAME: (i + 1) * FRAME])[key]
@@ -564,17 +1119,36 @@ def model_scores(x, onnx_fn):
 
 
 def _model_job(job):
-    x, onnx_fn, skip = job
-    return model_scores(x, onnx_fn)[0][skip:]
+    x, onnx_fn, skip, scorer = job
+    return model_scores(x, onnx_fn, scorer)[0][skip:]
 
 
-def model_scores_par(x, onnx_fn, seg=1800 * SR, warm=12 * SR, workers=WORKERS):
+def model_scores_par(x, onnx_fn, seg=1800 * SR, warm=12 * SR, workers=WORKERS, scorer=None):
     """model_scores em pedaços paralelos; cada um começa `warm` antes (os buffers do Model guardam ~10 s)."""
     from concurrent.futures import ProcessPoolExecutor
     assert seg % FRAME == 0 and warm % FRAME == 0
-    jobs = [(x[max(0, s - warm): s + seg], onnx_fn, (s - max(0, s - warm)) // FRAME) for s in range(0, len(x), seg)]
-    with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn")) as ex:
-        sc = np.concatenate(list(ex.map(_model_job, jobs)))
+    jobs = [(x[max(0, s - warm): s + seg], onnx_fn, (s - max(0, s - warm)) // FRAME, scorer)
+            for s in range(0, len(x), seg)]
+    if workers <= 1 or scorer is not None:
+        sc = np.concatenate([_model_job(j) for j in jobs])
+    else:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn")) as ex:
+            sc = np.concatenate(list(ex.map(_model_job, jobs)))
+    return sc, (np.arange(len(sc)) + 1) * FRAME / SR
+
+
+def model_scores_shards(shards, onnx_fn, seg=1800 * SR, warm=12 * SR, workers=WORKERS, scorer=None):
+    """A passada do `Model` lendo cada lote dos shards, com os mesmos grids da passada inteira."""
+    from concurrent.futures import ProcessPoolExecutor
+    assert seg % FRAME == 0 and warm % FRAME == 0
+    total = sum(len(s["x"]) for s in shards)
+    jobs = [(read_span(shards, max(0, s - warm), s + seg), onnx_fn, (s - max(0, s - warm)) // FRAME, scorer)
+            for s in range(0, total, seg)]
+    if workers <= 1 or scorer is not None:
+        sc = np.concatenate([_model_job(j) for j in jobs])
+    else:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn")) as ex:
+            sc = np.concatenate(list(ex.map(_model_job, jobs)))
     return sc, (np.arange(len(sc)) + 1) * FRAME / SR
 
 
@@ -612,7 +1186,67 @@ def wilson(hits, n, z=1.959964):
     return float(mid - half), float(mid + half)
 
 
-def score_stream(sc, times, events, dur_h, thr, tol=1.0, patience=1):
+def _fa_by_source(sources, events, dur_h, listen_h, alarm_times, fa_sent, tol):
+    """Alarmes e horas de escuta por fonte; a soma fecha o total do placar.
+
+    Com `sources` (os trechos de áudio do stream), a escuta de cada fonte é a duração dela menos
+    as janelas da palavra e das parecidas que caem nela. Sem isso, o cache v1, só há o total:
+    a fonte `real` leva a fala real e `tts` leva as frases comuns e os alarmes delas.
+    """
+    dur_s = dur_h * 3600
+    if sources is None:
+        tts_h = sum(min(dur_s, e + tol) - max(0.0, s) for k, s, e, _ in events if k == "sent") / 3600
+        tts_h = max(0.0, min(tts_h, listen_h))
+        per = {"real": {"alarms": len(alarm_times), "listen_h": listen_h - tts_h},
+               "tts": {"alarms": fa_sent, "listen_h": tts_h}}
+    else:
+        spans = []
+        for a, b, name in sources:
+            a, b = max(0.0, float(a)), min(dur_s, float(b))
+            if b > a:
+                spans.append((a, b, name))
+        if not spans:
+            spans = [(0.0, dur_s, "real")]
+        ordered = sorted(spans)  # (a, b, fonte), em ordem de tempo
+        starts = [a for a, _, _ in ordered]
+        listen = {}
+        for a, b, name in ordered:
+            listen[name] = listen.get(name, 0.0) + (b - a)
+        # Tira as janelas da palavra/parecida que caem em cada fonte, só pelas fontes vizinhas.
+        for kind, s, e, _ in events:
+            if kind == "sent":
+                continue  # a frase comum é fonte própria e escuta; só palavra/parecida sai
+            ws, we = s, e + tol
+            i = max(0, bisect.bisect_right(starts, ws) - 1)
+            while i < len(ordered) and ordered[i][0] < we:
+                a, b, name = ordered[i]
+                ov = min(b, we) - max(a, ws)
+                if ov > 0:
+                    listen[name] -= ov
+                i += 1
+        per = {name: {"alarms": 0, "listen_h": max(0.0, sec) / 3600}
+               for name, sec in listen.items()}
+
+        def at(t):
+            i = bisect.bisect_right(starts, t) - 1
+            return ordered[i][2] if i >= 0 and t <= ordered[i][1] else ordered[-1][2]
+        for t in alarm_times:
+            name = at(float(t))
+            per.setdefault(name, {"alarms": 0, "listen_h": 0.0})["alarms"] += 1
+        per.setdefault("tts", {"alarms": 0, "listen_h": 0.0})["alarms"] += fa_sent
+    out = {}
+    for name, d in per.items():
+        h, a = float(d["listen_h"]), int(d["alarms"])
+        if h > 0:
+            lo, hi = fa_ci(a, h)
+            rate = a / h
+        else:
+            lo = hi = rate = 0.0
+        out[name] = {"alarms": a, "listen_h": h, "fa_per_h": rate, "lo": lo, "hi": hi}
+    return out
+
+
+def score_stream(sc, times, events, dur_h, thr, tol=1.0, patience=1, sources=None):
     trig = triggers(sc, times, thr, patience=patience)
     used = np.zeros(len(trig), bool)
     hit = {"pos": 0, "neg": 0, "sent": 0}
@@ -656,7 +1290,8 @@ def score_stream(sc, times, events, dur_h, thr, tol=1.0, patience=1):
             "recall_by_voice_unavailable": indisponivel,
             "worst_voice": min(per_voice, key=lambda v: per_voice[v]["recall"]) if per_voice else None,
             "fa_per_h": (fa + fa_sent) / listen_h, "fa_per_h_lo": fa_lo, "fa_per_h_hi": fa_hi,
-            "listen_h": listen_h,
+            "listen_h": listen_h, "fa_by_source": _fa_by_source(sources, events, dur_h, listen_h,
+                                                               list(trig[~used]), fa_sent, tol),
             "fa_real_speech": fa, "fa_tts_sentences": fa_sent, "hard_neg_fired": hit["neg"] / max(tot["neg"], 1),
             "n_pos": tot["pos"], "n_hard_neg": tot["neg"], "n_sent": tot["sent"], "hours": dur_h}
 
@@ -664,26 +1299,45 @@ def score_stream(sc, times, events, dur_h, thr, tol=1.0, patience=1):
 THRS = [round(t, 2) for t in np.arange(0.3, 0.96, 0.05)] + [0.97, 0.98, 0.99, 0.995]
 
 
+def load_stream(split, with_x=False):
+    """Lê o stream dos shards e junta as séries na ordem do tempo; o cache v1 (um arquivo) também vale."""
+    paths = stream_shard_files(split)
+    if not paths:
+        fn = path("work", f"stream_{split}.npz")
+        if not os.path.exists(fn):
+            raise FileNotFoundError(fn)
+        d = np.load(fn)
+        # cache v1: sem voz e sem fontes. A ordem dos eventos não é confirmável, então o recorte
+        # por voz fica indisponível; o agregado sai igual ao da base.
+        return {"x": d["x"] if with_x else None, "emb": d["emb"].astype(np.float32), "times": d["times"],
+                "events": normalize_events(json.loads(str(d["events"]))),
+                "texts": json.loads(str(d["texts"])) if "texts" in d.files else None,
+                "sources": None, "hours": float(d["hours"]), "shards": []}
+    emb, times, events, texts, sources, total = [], [], [], [], [], 0
+    for fn in paths:
+        d = np.load(fn)
+        emb.append(d["emb"].astype(np.float32))
+        times.append(d["times"])
+        events += json.loads(str(d["events"]))
+        texts += json.loads(str(d["texts"]))
+        sources += [(a, b, n) for a, b, n in json.loads(str(d["sources"]))]
+        total += len(d["x"])
+    return {"x": np.concatenate([np.load(f)["x"] for f in paths]) if with_x else None,
+            "emb": np.concatenate(emb), "times": np.concatenate(times),
+            "events": normalize_events(events), "texts": texts, "sources": sources,
+            "hours": total / SR / 3600, "shards": paths}
+
+
 def streams(small, splits=("val", "test"), with_x=False):
     out = {}
     for split in splits:
-        fn = path("work", f"stream_{split}.npz")
-        if not os.path.exists(fn):
-            x, events, texts = build_stream(split, small, np.random.default_rng({"val": 11, "test": 13}[split]))
-            emb, times = stream_embeddings(None, x)
-            # texts corre em paralelo aos eventos: o diag só mostra o texto de uma parecida
-            # quando ele veio no próprio stream. Um leitor que não o conhece o ignora.
-            np.savez(fn, x=x, emb=emb.astype(np.float16), times=times, events=json.dumps(events),
-                     texts=json.dumps(texts), hours=len(x) / SR / 3600)
+        if not stream_shard_files(split) and not os.path.exists(path("work", f"stream_{split}.npz")):
+            x, events, texts, sources = build_stream_ex(split, small,
+                                                        np.random.default_rng({"val": 11, "test": 13}[split]))
+            write_stream_shards(split, x, events, texts, sources, small)
             p(f"stream {split}: {len(x) / SR / 3600:.2f} h, {len(events)} falas")
             del x
-        d = np.load(fn)
-        # cache v1: sem voz. A ordem dos eventos não é confirmável (depende da lista de fundo e
-        # dos clipes do momento), então o evento legado fica sem voz e o placar por voz,
-        # indisponível; o agregado sai como na base.
-        events = normalize_events(json.loads(str(d["events"])))
-        out[split] = {"x": d["x"] if with_x else None, "emb": d["emb"].astype(np.float32), "times": d["times"],
-                      "events": events, "hours": float(d["hours"])}
+        out[split] = load_stream(split, with_x=with_x)
     return out
 
 
@@ -754,7 +1408,28 @@ PATIENCES = (1, 2, 3, 4)
 
 def curves(net, st):
     sc, times = batch_scores(net, st["emb"], st["times"])
-    return [score_stream(sc, times, st["events"], st["hours"], t, patience=k) for k in PATIENCES for t in THRS]
+    return [score_stream(sc, times, st["events"], st["hours"], t, patience=k, sources=st.get("sources"))
+            for k in PATIENCES for t in THRS]
+
+
+def sha256_file(fn):
+    import hashlib
+    h = hashlib.sha256()
+    with open(fn, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def shards_sha256(split):
+    return {os.path.basename(f): sha256_file(f) for f in stream_shard_files(split)}
+
+
+def _source_report(fa_by_source, split):
+    """Horas de escuta e falantes por fonte, sem id nenhum: só contagens."""
+    src = (load_split() or {}).get(split, {}).get("sources", {})
+    return {name: {"listen_h": d["listen_h"], "speakers": src.get(name, {}).get("speakers")}
+            for name, d in fa_by_source.items()}
 
 
 def recall_at_fa(curve):
@@ -769,7 +1444,7 @@ def recall_at_fa(curve):
 def cmd_eval(small):
     import torch
     onnx_fn = path("out", f"{NAME}.onnx")
-    st = streams(small, with_x=True)
+    st = streams(small)
     net = build_head()
     net.load_state_dict(torch.load(path("out", "head.pt")))
     net.eval()
@@ -780,12 +1455,20 @@ def cmd_eval(small):
     t = st["test"]
     p(f"teste: {t['hours']:.2f} h; streaming de verdade (openwakeword.Model, 80 ms)…")
     t0 = time.time()
-    msc, mtimes = model_scores_par(t["x"], onnx_fn)
-    official = score_stream(msc, mtimes, t["events"], t["hours"], thr, patience=pat)
+    if t["shards"]:
+        msc, mtimes = model_scores_shards(t["shards"], onnx_fn)
+    else:  # cache v1, um arquivo só
+        t = load_stream("test", with_x=True)
+        msc, mtimes = model_scores_par(t["x"], onnx_fn)
+    official = score_stream(msc, mtimes, t["events"], t["hours"], thr, patience=pat, sources=t.get("sources"))
     p(f"streaming: {time.time() - t0:.0f}s")
+    v0 = best or next((r for r in val if r["thr"] == 0.99 and r["patience"] == max(PATIENCES)), val[0])
     report = {"threshold_from_val": thr, "patience_from_val": pat, "val_at_pick": best,
               "recall_at_fa": {"val": recall_at_fa(val), "test": recall_at_fa(test)},
-              "test_streaming_official": official, "val_curves": val, "test_curves_batch": test}
+              "test_streaming_official": official, "val_curves": val, "test_curves_batch": test,
+              "shards_sha256": {s: shards_sha256(s) for s in st},
+              "splits": {"val": _source_report(v0["fa_by_source"], "val"),
+                         "test": _source_report(official["fa_by_source"], "test")}}
     json.dump(report, open(path("out", "report.json"), "w"), indent=1)
     for name, cv in (("validação", val), ("teste (lote)", test)):
         print(f"\n{name}: paciência limiar  recall  FA/h  parecidas")

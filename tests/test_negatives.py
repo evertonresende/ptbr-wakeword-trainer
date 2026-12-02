@@ -1,0 +1,524 @@
+"""Os negativos de dev e test da v2: split, pisos, filtro da palavra, shards e placar por fonte.
+
+Tudo aqui é sintético e pequeno: nenhum download, nenhum MLS, MUSAN ou FLEURS de verdade.
+As durações que os pisos usam são falsas (`ww.file_seconds` é trocado), então a árvore de
+arquivos pode ser minúscula. Os streams usados nos testes de shard têm o áudio sintético
+necessário (mais de 1.800 s onde o teste de igualdade pede).
+
+Roda com `.venv/bin/python -m pytest -q tests/test_negatives.py`.
+"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+
+import numpy as np
+import soundfile as sf
+
+RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, RAIZ)
+
+import export_tflite as ex  # noqa: E402
+import ww  # noqa: E402
+
+
+# ---------------------------------------------------------------- árvore sintética
+def _wav(fn, n=160):
+    os.makedirs(os.path.dirname(fn), exist_ok=True)
+    sf.write(fn, np.zeros(n, np.int16), ww.SR, subtype="PCM_16")
+
+
+def _tsv(fn, rows):
+    os.makedirs(os.path.dirname(fn), exist_ok=True)
+    with open(fn, "w", encoding="utf-8") as f:
+        for r in rows:
+            f.write("\t".join(r) + "\n")
+
+
+def _tree(base, readers=30, files_per_reader=5, dev_files=2, test_files=2,
+          musan_noise=30, music_license=True, word_in=()):
+    """Uma árvore com FLEURS, MLS, MUSAN e notas de licença; os áudios são minúsculos.
+
+    `word_in` é um conjunto de nomes de arquivo (sem extensão) cujo transcrito leva a palavra.
+    As durações de verdade são falsas nos testes que chamam `build_split`; aqui só importa o
+    desenho dos caminhos e dos transcritos.
+    """
+    word = ww.SPOKEN
+
+    # FLEURS: train/dev/test com transcritos no tsv.
+    for sub, n in (("train", 2), ("dev", 2), ("test", 2)):
+        rows, names = [], []
+        for i in range(n):
+            stem = f"{sub}_{i}"
+            _wav(os.path.join(base, "data", "fleurs", sub, stem + ".wav"))
+            text = (word + " na frase") if stem in word_in else f"frase comum {stem}"
+            rows.append((str(i), stem + ".wav", text))
+            names.append(stem)
+        _tsv(os.path.join(base, "data", "fleurs", f"{sub}.tsv"), rows)
+
+    # MLS: train com vários leitores, dev/test com dois cada.
+    mls = os.path.join(base, "data", "mls", "mls")
+    for sub, n_files in (("dev", dev_files), ("test", test_files)):
+        rows = []
+        for i in range(n_files):
+            stem = f"{sub}_{i}"
+            fn = os.path.join(mls, sub, "audio", "900", "livro", stem + ".wav")
+            _wav(fn)
+            text = (word + " no livro") if stem in word_in else f"texto {stem}"
+            rows.append((stem, text))
+        os.makedirs(os.path.join(mls, sub), exist_ok=True)
+        with open(os.path.join(mls, sub, "transcripts.txt"), "w", encoding="utf-8") as f:
+            for r in rows:
+                f.write("\t".join(r) + "\n")
+    for r in range(1, readers + 1):
+        for i in range(files_per_reader):
+            stem = f"r{r}_f{i}"
+            fn = os.path.join(mls, "train", "audio", str(r), "livro", stem + ".wav")
+            _wav(fn)
+    train_rows = [(f"r{r}_f{i}", f"texto r{r} f{i}") for r in range(1, readers + 1)
+                  for i in range(files_per_reader)]
+    for stem in word_in:
+        for j, (s, _) in enumerate(train_rows):
+            if s == stem:
+                train_rows[j] = (s, word + " no texto")
+    os.makedirs(os.path.join(mls, "train"), exist_ok=True)
+    with open(os.path.join(mls, "train", "transcripts.txt"), "w", encoding="utf-8") as f:
+        for r in train_rows:
+            f.write("\t".join(r) + "\n")
+
+    # MUSAN: ruído e música; a licença de cada música vem de uma nota do arquivo.
+    musan = os.path.join(base, "data", "musan", "musan")
+    for i in range(musan_noise):
+        _wav(os.path.join(musan, "noise", f"n{i}.wav"))
+    notes = []
+    if music_license:
+        for i in range(4):
+            rel = f"music/m{i}.wav"
+            _wav(os.path.join(musan, rel))
+            notes.append(f"{rel}\tCC BY 4.0")
+    else:
+        for i in range(4):
+            _wav(os.path.join(musan, "music", f"m{i}.wav"))
+    with open(os.path.join(musan, "LICENSE.txt"), "w", encoding="utf-8") as f:
+        f.write("MUSAN licence notes\n")
+        for line in notes:
+            f.write(line + "\n")
+
+
+def _fake_seconds(fn):
+    """Durações falsas: 1 h por arquivo de leitor, 0,5 h no resto, 1/6 h no MUSAN."""
+    fn = os.path.normpath(fn).replace("\\", "/")
+    if "/train/audio/" in fn:
+        return 3600.0
+    if "/dev/audio/" in fn or "/test/audio/" in fn:
+        return 1800.0
+    if "/fleurs/" in fn:
+        return 1800.0
+    if "/musan/" in fn:
+        return 600.0
+    return 60.0
+
+
+class _Root:
+    """Troca `ww.ROOT` (e as durações) e devolve tudo ao fim."""
+
+    def __init__(self, base, seconds=None):
+        self.base, self.seconds = base, seconds
+
+    def __enter__(self):
+        self.old = (ww.ROOT, ww.file_seconds)
+        ww.ROOT = self.base
+        if self.seconds is not None:
+            ww.file_seconds = self.seconds
+        return self
+
+    def __exit__(self, *a):
+        ww.ROOT, ww.file_seconds = self.old
+
+
+def _split(base):
+    with open(os.path.join(base, "work", "split.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+# ---------------------------------------------------------------- split e pisos
+def test_split_sem_leitor_repetido_e_estavel(tmp_path):
+    base = str(tmp_path)
+    _tree(base, readers=30)
+    with _Root(base, _fake_seconds):
+        a = ww.build_split(False)
+        b = ww.build_split(False)
+        treino = set(a["train_readers"])
+        esperado = len([f for f in ww._mls_files("train") if ww._reader_of(f) in treino])
+        assert a == b  # a mesma semente, o mesmo split em toda chamada
+        assert set(a["train_readers"]).isdisjoint(a["val"]["readers"])
+        assert set(a["train_readers"]).isdisjoint(a["test"]["readers"])
+        assert set(a["val"]["readers"]).isdisjoint(a["test"]["readers"])
+        # horas mínimas, contadas depois dos filtros
+        assert a["val"]["hours"] >= 12.0 and a["test"]["hours"] >= 24.0
+        # o split.json diz quantos arquivos de MLS os leitores de treino têm
+        assert a["train_mls_files"] == esperado
+        assert _split(base)["train_mls_files"] == esperado
+
+
+def test_pisos_com_musica_removida(tmp_path):
+    # Sem a nota de licença por arquivo, a música cai; os leitores completam os pisos.
+    base = str(tmp_path)
+    _tree(base, readers=30, music_license=False)
+    with _Root(base, _fake_seconds):
+        sp = ww.build_split(False)
+    assert sp["musan"]["music_kept"] is False
+    assert sp["val"]["hours"] >= 12.0 and sp["test"]["hours"] >= 24.0
+
+
+def test_leitor_acima_do_teto_de_4h_e_cortado_em_arquivos_inteiros(tmp_path):
+    # O último arquivo que passaria do teto não entra: o leitor dá no máximo 4,0 h e o
+    # restante dos arquivos dele não é usado em lugar nenhum. 2 h + 2 h entram; a 3ª fica fora.
+    files = ["a", "b", "c"]
+    segs = {"a": 7200.0, "b": 7200.0, "c": 7200.0}
+    antigo = ww.file_seconds
+    ww.file_seconds = lambda fn: segs[os.path.basename(fn)]
+    try:
+        sel, h = ww.take_whole(files, 4.0)
+    finally:
+        ww.file_seconds = antigo
+    assert sel == ["a", "b"] and h == 4.0
+    # Um arquivo que fecha exatamente o teto entra.
+    segs = {"a": 3600.0, "b": 10800.0, "c": 60.0}
+    ww.file_seconds = lambda fn: segs[os.path.basename(fn)]
+    try:
+        sel, h = ww.take_whole(files, 4.0)
+    finally:
+        ww.file_seconds = antigo
+    assert sel == ["a", "b"] and h == 4.0
+
+
+def test_leitura_que_nao_fecha_os_pisos_para_com_bloqueio(tmp_path):
+    base = str(tmp_path)
+    _tree(base, readers=2)  # não há leitores para completar 12 h e 24 h
+    with _Root(base, _fake_seconds):
+        try:
+            ww.build_split(False)
+        except SystemExit as e:
+            assert "BLOQUEIO" in str(e)
+        else:
+            raise AssertionError("fechou o split sem os pisos")
+
+
+def test_cmd_data_checa_o_split_antes_de_gerar(tmp_path):
+    # `cmd_data` tem que parar no BLOQUEIO do split: nada de gen depois de um split curto.
+    base = str(tmp_path)
+    _tree(base, readers=2)
+    antigos = (ww.ROOT, ww.file_seconds, ww.download_data, ww.build_split)
+    chamadas = []
+
+    def fake_build(small):
+        chamadas.append(small)
+        raise SystemExit("BLOQUEIO: poucos leitores")
+    ww.ROOT, ww.file_seconds = base, _fake_seconds
+    ww.download_data = lambda small: None
+    ww.build_split = fake_build
+    try:
+        try:
+            ww.cmd_data(False)
+        except SystemExit as e:
+            assert "BLOQUEIO" in str(e)
+        else:
+            raise AssertionError("cmd_data não parou")
+        assert chamadas == [False]
+    finally:
+        ww.ROOT, ww.file_seconds, ww.download_data, ww.build_split = antigos
+
+
+# ---------------------------------------------------------------- filtro da palavra
+def test_palavra_no_transcrito_fica_fora_e_fleurs_dev_nunca_entra(tmp_path):
+    base = str(tmp_path)
+    _tree(base, readers=8, word_in={"dev_0", "test_0", "r1_f0"})
+    with _Root(base, _fake_seconds):
+        val = ww.speech_files("val", False)
+        test = ww.speech_files("test", False)
+        train = ww.speech_files("train", False)
+    tudo = val + test + train
+    assert not [f for f in tudo if "/fleurs/dev/" in f]  # áudio de dev do FLEURS não entra
+    assert not [f for f in tudo if os.path.basename(f) in ("dev_0.wav", "test_0.wav", "r1_f0.wav")]
+    assert [f for f in test if "/fleurs/test/" in f]  # o teste do FLEURS entra (menos o filtrado)
+    assert [f for f in train if "/mls/" in f and "/train/" in f]
+
+
+# ---------------------------------------------------------------- stream
+def test_clipe_longo_para_a_construcao_com_o_nome(tmp_path):
+    base = str(tmp_path)
+    os.makedirs(os.path.join(base, "work"), exist_ok=True)
+    longo = np.zeros(8 * ww.SR, np.int16)
+    np.savez(os.path.join(base, "work", "clips_pos_val.npz"),
+             audio=longo, offs=np.array([0, len(longo)]), who=np.array(["voz:longa"]),
+             text=np.array(["jabuti comprido"]))
+    for kind in ("neg", "sent"):
+        np.savez(os.path.join(base, "work", f"clips_{kind}_val.npz"),
+                 audio=np.zeros(100, np.int16), offs=np.array([0, 100]),
+                 who=np.array(["voz:x"]), text=np.array([f"{kind} curto"]))
+    antigos = (ww.ROOT, ww.speech_files, ww.read)
+    ww.ROOT = base
+    ww.speech_files = lambda role, small: ["a.wav", "b.wav", "c.wav"]
+    ww.read = lambda f: np.zeros(4800, np.float32)
+    try:
+        try:
+            ww.build_stream_ex("val", False, np.random.default_rng(1))
+        except SystemExit as e:
+            assert "jabuti comprido" in str(e)
+        else:
+            raise AssertionError("construiu o stream com um clipe de 8 s")
+    finally:
+        ww.ROOT, ww.speech_files, ww.read = antigos
+
+
+def test_shards_nao_passam_do_tamanho(tmp_path):
+    # Os tetos de verdade, sem alocar 8,5 h de áudio: só o corte é exercitado com um teto pequeno.
+    assert ww.stream_shard_seconds(False) == int(8.5 * 3600 * ww.SR)
+    assert ww.stream_shard_seconds(True) == int(0.1 * 3600 * ww.SR)
+    x = np.arange(3330, dtype=np.int16)
+    partes = ww.audio_shards(x, 1000)
+    assert len(partes) >= 3
+    assert all(len(p) <= 1000 for p in partes)
+    assert np.array_equal(np.concatenate(partes), x)
+
+
+# ---------------------------------------------------------------- fronteiras
+DT = ww.FRAME / ww.SR
+
+
+def _blocos(notas):
+    sc = np.array(notas, np.float32)
+    return sc, (np.arange(len(sc)) + 1) * DT
+
+
+def _junta(partes):
+    """Junta séries locais de shard numa única série em tempo do stream inteiro."""
+    sc = np.concatenate([p[0] for p in partes])
+    t, off = [], 0.0
+    for s, tt in partes:
+        t.append(tt + off)
+        off += len(s) * DT
+    t = np.concatenate(t)
+    assert np.all(np.diff(t) > 0)
+    return sc, t
+
+
+def test_paciencia_atravessa_a_fronteira_do_shard():
+    # Um bloco acima no fim do shard 1 e outro no começo do shard 2: juntos são dois
+    # seguinte: a série inteira fecha paciência 2. Cada shard medido sem o outro, não.
+    a = _blocos([0, 0, 1])
+    b = _blocos([1, 0, 0])
+    inteiro = _junta([a, b])
+    assert len(ww.triggers(*inteiro, 0.5, patience=2)) == 1
+    assert len(ww.triggers(*a, 0.5, patience=2)) == 0
+    assert len(ww.triggers(*b, 0.5, patience=2)) == 0
+    horas = len(inteiro[0]) * DT / 3600
+    r = ww.score_stream(*inteiro, [], horas, 0.5, patience=2)
+    assert r["fa_real_speech"] == 1 and np.isclose(r["listen_h"], horas)
+
+
+def test_refratario_atravessa_a_fronteira_do_shard():
+    # Disparo no último segundo de um shard e bloco acima no primeiro bloco do seguinte:
+    # no stream juntado o segundo é engolido pelo 1 s surdo; separados, os dois disparam.
+    a = _blocos([1] + [0] * 11)  # t = 0,08 s
+    b = _blocos([1] + [0] * 11)  # t = 0,08 s no stream todo, 0,96 s depois
+    inteiro = _junta([a, b])
+    assert len(ww.triggers(*inteiro, 0.5)) == 1
+    assert len(ww.triggers(*a, 0.5)) == 1
+    assert len(ww.triggers(*b, 0.5)) == 1
+    horas = len(inteiro[0]) * DT / 3600
+    assert ww.score_stream(*inteiro, [], horas, 0.5)["fa_real_speech"] == 1
+
+
+def test_paciencia_4_fecha_no_bloco_seguinte_ao_shard():
+    # Três blocos acima no fim de um shard e o quarto no começo do outro: paciência 4
+    # série inteira fecha paciência 4. Cada shard medido sem o outro fica abaixo de 4.
+    a = _blocos([0, 1, 1, 1])
+    b = _blocos([1, 0, 0, 0])
+    inteiro = _junta([a, b])
+    disparos = ww.triggers(*inteiro, 0.5, patience=4)
+    assert len(disparos) == 1 and np.isclose(disparos[0], 5 * DT)  # o 4º bloco seguido
+    assert len(ww.triggers(*a, 0.5, patience=4)) == 0
+    assert len(ww.triggers(*b, 0.5, patience=4)) == 0
+    horas = len(inteiro[0]) * DT / 3600
+    assert ww.score_stream(*inteiro, [], horas, 0.5, patience=4)["fa_real_speech"] == 1
+
+
+# ---------------------------------------------------------------- igualdade das passadas
+def _fake_embed(seg):
+    """Depende do conteúdo (e, portanto, de onde o lote começa): 1 quadro por 16.000 amostras."""
+    n = max(1, len(seg) // 16000)
+    base = float(int(seg[0]) % 1000)
+    return np.stack([np.full(96, base + j, np.float32) for j in range(n)])
+
+
+def _fake_scorer(x):
+    """Nota por bloco de 80 ms, deslocada pelo primeiro valor do lote."""
+    n = len(x) // ww.FRAME
+    return (np.arange(n, dtype=np.float32) + float(int(x[0]) % 1000)) / 1000.0
+
+
+def _shards_de(x, max_n, base):
+    """Grava os shards de áudio e devolve a lista que as passadas leem."""
+    shards, off = [], 0
+    for i, p in enumerate(ww.audio_shards(x, max_n)):
+        fn = os.path.join(base, f"s{i}.npz")
+        np.savez(fn, x=p, offset=off)
+        shards.append({"path": fn, "x": p, "offset": off})
+        off += len(p)
+    return shards
+
+
+def test_passadas_por_shard_iguais_as_do_audio_juntado(tmp_path):
+    base = str(tmp_path)
+    n = int(1852 * ww.SR)  # > 1.800 s, para o lote do Model virar na metade
+    x = ((np.arange(n, dtype=np.int64) % 30000) - 15000).astype(np.int16)
+    shards = _shards_de(x, int(360 * ww.SR), base)  # shards de 360 s (small)
+    assert len(shards) >= 6
+
+    emb_ref, t_ref = ww.stream_embeddings(None, x, workers=1, embed=_fake_embed)
+    emb_sh, t_sh = ww.stream_embeddings_shards(shards, workers=1, embed=_fake_embed)
+    assert np.array_equal(emb_ref, emb_sh)
+    assert np.array_equal(t_ref, t_sh)
+
+    sc_ref, mt_ref = ww.model_scores_par(x, "x", workers=1, scorer=_fake_scorer)
+    sc_sh, mt_sh = ww.model_scores_shards(shards, "x", workers=1, scorer=_fake_scorer)
+    assert np.array_equal(sc_ref, sc_sh)
+    assert np.array_equal(mt_ref, mt_sh)
+
+
+def test_leituras_de_um_lote_cruzam_o_shard_sem_prefixo(tmp_path):
+    # O lote que começa antes de uma fronteira lê o fim de um shard e o começo do outro,
+    # exatamente como leria o áudio inteiro; nenhum shard guarda prefixo.
+    base = str(tmp_path)
+    x = np.arange(10000, dtype=np.int16)
+    shards = _shards_de(x, 4000, base)
+    assert np.array_equal(ww.read_span(shards, 3500, 4500), x[3500:4500])
+    assert np.array_equal(ww.read_span(shards, 0, 10000), x)
+
+
+# ---------------------------------------------------------------- placar por fonte
+def test_fa_por_fonte_soma_alarmes_e_horas_de_escuta():
+    n = int(3600 / (ww.FRAME / ww.SR))
+    t = (np.arange(n) + 1) * ww.FRAME / ww.SR
+    sc = np.zeros(n, np.float32)
+    eventos = [("pos", 100.0, 101.0, "voz_a"), ("neg", 200.0, 201.0, "voz_a"),
+               ("sent", 3000.0, 3003.0, "voz_a")]
+    for seg in (100.5, 500.0, 2500.0, 3001.0):
+        sc[int(seg / (ww.FRAME / ww.SR))] = 1.0
+    # As fontes cobrem o stream inteiro, sem sobreposição: o trecho da frase comum é "tts".
+    fontes = [(0.0, 1800.0, "mls"), (1800.0, 3000.0, "musan"), (3000.0, 3003.0, "tts"),
+              (3003.0, 3600.0, "musan")]
+    r = ww.score_stream(sc, t, eventos, 1.0, 0.5, sources=fontes)
+    assert set(r["fa_by_source"]) == {"mls", "musan", "tts"}
+    soma = sum(v["alarms"] for v in r["fa_by_source"].values())
+    assert soma == r["fa_real_speech"] + r["fa_tts_sentences"]
+    assert np.isclose(sum(v["listen_h"] for v in r["fa_by_source"].values()), r["listen_h"])
+    assert r["fa_by_source"]["mls"]["alarms"] == 1
+    assert r["fa_by_source"]["musan"]["alarms"] == 1
+    assert r["fa_by_source"]["tts"]["alarms"] == 1
+    for v in r["fa_by_source"].values():
+        assert set(v) == {"alarms", "listen_h", "fa_per_h", "lo", "hi"}
+
+
+# ---------------------------------------------------------------- feats por fonte
+def test_divisao_do_tempo_da_fala_por_fonte():
+    itens = [("fleurs", 10.0), ("mls", 30.0), ("libri", 60.0)]
+    out = ww.source_time_split(itens, 100.0)
+    assert {k: v["files"] for k, v in out.items()} == {"fleurs": 1, "mls": 1, "libri": 1}
+    assert np.isclose(sum(v["part_s"] for v in out.values()), 100.0)
+    assert np.isclose(out["libri"]["part_s"], 60.0)
+
+
+# ---------------------------------------------------------------- small
+def test_small_completa_os_pisos_com_mais_leitores(tmp_path):
+    base = str(tmp_path)
+    _tree(base, readers=12, files_per_reader=6, musan_noise=20, music_license=False)
+    with _Root(base, lambda fn: 60.0):  # todo arquivo "dura" 1 minuto
+        sp = ww.build_split(True)
+    assert sp["val"]["hours"] >= 0.4 and sp["test"]["hours"] >= 0.8
+    assert len(sp["val"]["readers"]) > 2
+    assert len(sp["test"]["readers"]) > 5
+
+
+def test_shard_do_small_tem_0_1h_e_o_stream_de_dev_dois_shards(tmp_path):
+    cap = int(0.1 * 3600 * ww.SR)
+    assert ww.stream_shard_seconds(True) == cap
+    x = np.zeros(int(0.25 * 3600 * ww.SR), np.int16)
+    assert len(ww.audio_shards(x, cap)) >= 2
+    # O caminho real de gravação (small) também corta em >= 2 shards de 0,1 h.
+    old = (ww.ROOT, ww.stream_embeddings_shards)
+    ww.ROOT = str(tmp_path)
+    os.makedirs(os.path.join(str(tmp_path), "work"), exist_ok=True)
+
+    def fake(shards, **kw):
+        n = sum(len(s["x"]) for s in shards) // ww.FRAME
+        return np.zeros((n, 96), np.float32), (np.arange(n) + 1) * ww.FRAME / ww.SR
+
+    ww.stream_embeddings_shards = fake
+    try:
+        paths = ww.write_stream_shards("val", x, [], [], [], True)
+        assert len(paths) >= 3
+        assert all(len(np.load(p)["x"]) <= cap for p in paths)
+        assert [int(np.load(p)["offset"]) for p in paths] == [0, cap, 2 * cap]
+    finally:
+        ww.ROOT, ww.stream_embeddings_shards = old
+
+
+def test_fleurs_speakers_so_conta_quando_o_tsv_traz_a_coluna(tmp_path):
+    base = str(tmp_path)
+    _tree(base, readers=2)
+    f = os.path.join(base, "data", "fleurs", "test.tsv")
+    linhas = [["1", "a.wav", "texto", "x", "y", "1000", "f", "7"],
+              ["2", "b.wav", "texto", "x", "y", "1000", "m", "7"],
+              ["3", "c.wav", "texto", "x", "y", "1000", "f", "9"]]
+    _tsv(f, linhas)
+    with _Root(base, _fake_seconds):
+        assert ww.fleurs_speakers("test") == 2
+        assert ww.fleurs_speakers("dev") is None  # o tsv de 3 colunas não traz falante
+
+
+# ---------------------------------------------------------------- export
+def test_sample_le_o_shard_0_do_stream(tmp_path):
+    src = os.path.join(str(tmp_path), "work", "stream_test_0.npz")
+    rng = np.random.default_rng(0)
+    dur = 120.0
+    x = (rng.standard_normal(int(dur * ww.SR)) * 1000).astype(np.int16)
+    ev = [("pos", float(t), float(t) + 1.0) for t in (5, 15, 25, 35, 45)]
+    ev += [("neg", float(t), float(t) + 1.0) for t in (60, 70, 80, 90, 100)]
+    os.makedirs(os.path.dirname(src), exist_ok=True)
+    np.savez(src, x=x, events=json.dumps(ev), hours=dur / 3600)
+    antigo = ww.ROOT
+    ww.ROOT = str(tmp_path)
+    try:
+        dst = os.path.join(str(tmp_path), "check.wav")
+        usadas = ex.sample(dst)
+        assert len(usadas) >= 10
+        assert sf.info(dst).samplerate == 16000
+    finally:
+        ww.ROOT = antigo
+
+
+# ---------------------------------------------------------------- docs
+def test_third_party_tem_a_linha_do_musan():
+    texto = open(os.path.join(RAIZ, "THIRD_PARTY.md"), encoding="utf-8").read()
+    linha = [l for l in texto.splitlines() if "MUSAN" in l.upper()]
+    assert linha, "sem a linha do MUSAN"
+    l = linha[0].lower()
+    assert "cc0" in l and "cc by" in l and "music" in l
+    assert "noise" in l or "ruído" in l
+    assert "not run" in l or "drop" in l or "count" in l
+
+
+if __name__ == "__main__":
+    import glob
+    for nome, fn in list(globals().items()):
+        if nome.startswith("test_"):
+            if "tmp_path" in fn.__code__.co_varnames:
+                with tempfile.TemporaryDirectory() as d:
+                    fn(d)
+            else:
+                fn()
+            print("ok", nome)
