@@ -265,18 +265,56 @@ def test_licenca_ilegivel_mas_presente_derruba_a_musica_toda(tmp_path):
     assert music == [] and kept is False and len(noise) == 4
 
 
-def test_campo_de_licenca_do_registro_com_campos_a_mais(tmp_path):
-    # O registro traz outros campos além da licença (autor, título…), em qualquer coluna: vale o
-    # campo que é um identificador de licença, e o resto não vira parte dele.
-    base = str(tmp_path)
-    _musan_tree(base, {"music/m0.wav": "CC BY 4.0\tAutora Qualquer\tFaixa 1",
-                       "music/m1.wav": "Autor Qualquer\tCC BY-NC 4.0\tFaixa 2",
-                       "music/m2.wav": "CC0 1.0\tuma nota",
-                       "music/m3.wav": "Public Domain\tum outro campo"})
+def _musica_com_notas(tmp_path, nome, notas):
+    """As quatro faixas de música de `_musan_tree`, cada uma com a linha de nota dada (`notas[i]`)."""
+    base = str(tmp_path / nome)
+    _musan_tree(base, {f"music/m{i}.wav": nota for i, nota in enumerate(notas)})
     with _Root(base, _fake_seconds):
         music, noise, kept = ww._musan_files()
-    assert kept is True
-    assert sorted(os.path.basename(f) for f in music) == ["m0.wav", "m2.wav", "m3.wav"]
+    return sorted(os.path.basename(f) for f in music), kept
+
+
+def test_licenca_do_registro_so_vale_no_campo_inequivoco(tmp_path):
+    # O registro traz título, autor e outros campos. A licença não é "o primeiro campo que parece
+    # uma": um título `CC BY` com a licença `CC BY-NC` mantinha a faixa NC. Vale o campo rotulado
+    # (`license: …` ou `license=…`) ou o único campo depois do nome.
+    musicas, kept = _musica_com_notas(tmp_path, "rotulado", [
+        "CC BY\tlicense: CC BY-NC 4.0",  # o título parece licença; a licença é NC: só esta faixa sai
+        "Autora Qualquer\tlicense: CC0 1.0\tFaixa 1",
+        "license=CC BY 4.0\tTítulo CC BY-NC",
+        "Título\tLicence: Public Domain"])
+    assert kept is True and musicas == ["m1.wav", "m2.wav", "m3.wav"]
+
+
+def test_titulo_que_parece_licenca_com_licenca_desconhecida_derruba_a_musica(tmp_path):
+    # Título `CC BY` e licença própria desconhecida: a faixa não é classificável, e a música cai.
+    musicas, kept = _musica_com_notas(tmp_path, "desconhecida", [
+        "CC BY\tlicense: licença da casa", "CC BY 4.0", "CC BY 4.0", "CC0"])
+    assert musicas == [] and kept is False
+
+
+def test_registro_com_campos_a_mais_sem_rotulo_nao_e_verificavel(tmp_path):
+    # Três campos ou mais, sem rótulo: nenhuma coluna é conhecida como a da licença. Ler a
+    # primeira, a última ou a que parece licença seria chute; a música inteira cai (protocolo).
+    ok = ["CC BY 4.0"] * 3
+    for i, ruim in enumerate(("CC BY 4.0\tTítulo\tAutora", "Título\tCC BY 4.0\tAutora",
+                              "Título\tAutora\tCC BY 4.0", "license: CC BY 4.0\tlicense: CC BY 4.0",
+                              "Título  CC BY 4.0  Autora")):
+        musicas, kept = _musica_com_notas(tmp_path, f"campos{i}", ok + [ruim])
+        assert musicas == [] and kept is False, ruim
+
+
+def test_registro_de_dois_campos_vale_com_tab_ou_espacos(tmp_path):
+    # O formato simples, nome e licença: separados por tab, por dois espaços ou por um espaço (o
+    # resto da linha é a licença). Uma NC nesse formato tira só a faixa dela.
+    base = str(tmp_path / "formas")
+    musan = _musan_tree(base, {})
+    with open(os.path.join(musan, "LICENSE.txt"), "w", encoding="utf-8") as f:
+        f.write("music/m0.wav CC BY 4.0\nmusic/m1.wav  CC BY-SA 4.0\nmusic/m2.wav\tCC0 1.0\n"
+                "music/m3.wav CC BY-NC 4.0\n")
+    with _Root(base, _fake_seconds):
+        music, noise, kept = ww._musan_files()
+    assert kept is True and sorted(os.path.basename(f) for f in music) == ["m0.wav", "m1.wav", "m2.wav"]
 
 
 def test_registro_pela_chave_sem_extensao(tmp_path):

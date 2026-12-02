@@ -512,16 +512,22 @@ def _musan_license_ok(text):
     return "nc" not in toks and "nd" not in toks
 
 
-def _musan_license_field(fields):
-    """O campo de licença de um registro: o primeiro que é um identificador de licença conhecido.
+_LICENSE_LABEL = re.compile(r"licen[cs]e\s*[:=]\s*(.*)", re.IGNORECASE)
 
-    O registro pode trazer outros campos (autor, título…) em qualquer coluna. Sem nenhum campo
-    reconhecido, devolve o texto todo, que `_musan_license_id` lê como desconhecido.
+
+def _musan_license_field(fields):
+    """O campo de licença de um registro (os campos depois do nome), ou "" quando não é inequívoco.
+
+    Dois formatos de nota são conhecidos: nome e licença, só (um campo), e registro com campos
+    a mais em que o da licença leva o rótulo `license:` ou `license=` (um só). Em qualquer outro
+    caso nenhuma coluna é sabida como a da licença, e procurar "a que parece licença" lê o
+    título `CC BY` de uma faixa `CC BY-NC` como se fosse a licença dela. "" não é uma licença:
+    `_musan_license_id` o lê como desconhecido, e a música inteira cai (protocolo v2).
     """
-    for field in fields:
-        if _musan_license_id(field) is not None:
-            return field
-    return " ".join(fields)
+    labeled = [m.group(1) for m in map(_LICENSE_LABEL.fullmatch, fields) if m]
+    if len(labeled) == 1:
+        return labeled[0]
+    return fields[0] if len(fields) == 1 and not labeled else ""
 
 
 def _musan_license_map():
