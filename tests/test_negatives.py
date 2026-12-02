@@ -5,7 +5,8 @@ As durações que os pisos usam são falsas (`ww.file_seconds` é trocado), ent�
 arquivos pode ser minúscula. Os streams usados nos testes de shard têm o áudio sintético
 necessário (mais de 1.800 s onde o teste de igualdade pede).
 
-Roda com `.venv/bin/python -m pytest -q tests/test_negatives.py`.
+Roda com `.venv/bin/python -m pytest -q tests/test_negatives.py`; os testes pedem as fixtures
+do pytest (`tmp_path`, `monkeypatch`).
 """
 import io
 import json
@@ -13,7 +14,6 @@ import os
 import shutil
 import sys
 import tarfile
-import tempfile
 import unicodedata
 
 import numpy as np
@@ -142,20 +142,20 @@ def _fake_seconds(fn):
 
 
 class _Root:
-    """Troca `ww.ROOT` (e as durações) e devolve tudo ao fim."""
+    """Troca `ww.ROOT` (e as durações) com um `MonkeyPatch` e desfaz tudo ao fim."""
 
     def __init__(self, base, seconds=None):
         self.base, self.seconds = base, seconds
 
     def __enter__(self):
-        self.old = (ww.ROOT, ww.file_seconds)
-        ww.ROOT = self.base
+        self.mp = pytest.MonkeyPatch()
+        self.mp.setattr(ww, "ROOT", self.base)
         if self.seconds is not None:
-            ww.file_seconds = self.seconds
+            self.mp.setattr(ww, "file_seconds", self.seconds)
         return self
 
     def __exit__(self, *a):
-        ww.ROOT, ww.file_seconds = self.old
+        self.mp.undo()
 
 
 def _split(base):
@@ -474,7 +474,6 @@ def test_teto_de_4h_no_caminho_de_producao(tmp_path):
     # 6 h de áudio entra com no máximo 4 h, no split.json e no que `speech_files("val")` lê.
     base = str(tmp_path)
     _tree(base, readers=30, files_per_reader=6, dev_files=2, test_files=2)
-    antigo = ww.file_seconds
 
     def seg(fn):
         fn = os.path.normpath(fn).replace("\\", "/")
@@ -482,13 +481,9 @@ def test_teto_de_4h_no_caminho_de_producao(tmp_path):
             return 3600.0  # cada arquivo de leitor = 1 h: 6 arquivos por leitor
         return _fake_seconds(fn)
 
-    ww.file_seconds = seg
-    try:
-        with _Root(base, seg):
-            sp = ww.build_split(False)
-            lidos = ww.speech_files("val", False)
-    finally:
-        ww.file_seconds = antigo
+    with _Root(base, seg):
+        sp = ww.build_split(False)
+        lidos = ww.speech_files("val", False)
     readers = sp["val"]["readers"] + sp["test"]["readers"]
     assert readers  # algum leitor entrou; o teto vale para cada um
     por_leitor = {}
@@ -501,25 +496,17 @@ def test_teto_de_4h_no_caminho_de_producao(tmp_path):
     assert max(por_leitor.values()) <= 4 * 3600.0 + 1e-6, por_leitor
 
 
-def test_leitor_acima_do_teto_de_4h_e_cortado_em_arquivos_inteiros(tmp_path):
+def test_leitor_acima_do_teto_de_4h_e_cortado_em_arquivos_inteiros(monkeypatch, tmp_path):
     # O último arquivo que passaria do teto não entra: o leitor dá no máximo 4,0 h e o
     # restante dos arquivos dele não é usado em lugar nenhum. 2 h + 2 h entram; a 3ª fica fora.
     files = ["a", "b", "c"]
     segs = {"a": 7200.0, "b": 7200.0, "c": 7200.0}
-    antigo = ww.file_seconds
-    ww.file_seconds = lambda fn: segs[os.path.basename(fn)]
-    try:
-        sel, h = ww.take_whole(files, 4.0)
-    finally:
-        ww.file_seconds = antigo
+    monkeypatch.setattr(ww, "file_seconds", lambda fn: segs[os.path.basename(fn)])
+    sel, h = ww.take_whole(files, 4.0)
     assert sel == ["a", "b"] and h == 4.0
     # Um arquivo que fecha exatamente o teto entra.
-    segs = {"a": 3600.0, "b": 10800.0, "c": 60.0}
-    ww.file_seconds = lambda fn: segs[os.path.basename(fn)]
-    try:
-        sel, h = ww.take_whole(files, 4.0)
-    finally:
-        ww.file_seconds = antigo
+    segs.update({"a": 3600.0, "b": 10800.0, "c": 60.0})
+    sel, h = ww.take_whole(files, 4.0)
     assert sel == ["a", "b"] and h == 4.0
 
 
@@ -535,29 +522,23 @@ def test_leitura_que_nao_fecha_os_pisos_para_com_bloqueio(tmp_path):
             raise AssertionError("fechou o split sem os pisos")
 
 
-def test_cmd_data_checa_o_split_antes_de_gerar(tmp_path):
+def test_cmd_data_checa_o_split_antes_de_gerar(monkeypatch, tmp_path):
     # `cmd_data` tem que parar no BLOQUEIO do split: nada de gen depois de um split curto.
     base = str(tmp_path)
     _tree(base, readers=2)
-    antigos = (ww.ROOT, ww.file_seconds, ww.download_data, ww.build_split)
     chamadas = []
 
     def fake_build(small):
         chamadas.append(small)
         raise SystemExit("BLOQUEIO: poucos leitores")
-    ww.ROOT, ww.file_seconds = base, _fake_seconds
-    ww.download_data = lambda small: None
-    ww.build_split = fake_build
-    try:
-        try:
-            ww.cmd_data(False)
-        except SystemExit as e:
-            assert "BLOQUEIO" in str(e)
-        else:
-            raise AssertionError("cmd_data não parou")
-        assert chamadas == [False]
-    finally:
-        ww.ROOT, ww.file_seconds, ww.download_data, ww.build_split = antigos
+    monkeypatch.setattr(ww, "ROOT", base)
+    monkeypatch.setattr(ww, "file_seconds", _fake_seconds)
+    monkeypatch.setattr(ww, "download_data", lambda small: None)
+    monkeypatch.setattr(ww, "build_split", fake_build)
+    with pytest.raises(SystemExit) as e:
+        ww.cmd_data(False)
+    assert "BLOQUEIO" in str(e.value)
+    assert chamadas == [False]
 
 
 # ---------------------------------------------------------------- shards e manifesto
@@ -598,76 +579,44 @@ def test_conjunto_parcial_de_shard_nunca_e_lido_como_cache(tmp_path):
             raise AssertionError("leu um conjunto parcial como cache")
 
 
-def test_falha_antes_da_publicacao_e_nova_execucao(tmp_path):
+def test_falha_antes_da_publicacao_e_nova_execucao(monkeypatch, tmp_path):
     base = str(tmp_path)
-    os.makedirs(os.path.join(base, "work"), exist_ok=True)
     x = _stream_x()
-    real = ww.stream_embeddings_shards
 
     def emb_falha(shards, **kw):
         raise RuntimeError("falha de propósito no embedding")
-    with _Root(base):
-        ww.stream_embeddings_shards = emb_falha
-        try:
-            try:
-                ww.write_stream_shards("val", x, [], [], [], True)
-            except RuntimeError:
-                pass
-            else:
-                raise AssertionError("publicou com a falha no embedding")
-            assert ww.stream_shard_files("val") == []
-            sobra = [n for n in os.listdir(os.path.join(base, "work")) if n.startswith("stream_val_")]
-            assert sobra == [], sobra  # nada com nome público ficou para trás
-        finally:
-            ww.stream_embeddings_shards = real
-        # Nova execução: o conjunto fecha e é lido.
-        ww.stream_embeddings_shards = _emb_ok
-        try:
-            paths = ww.write_stream_shards("val", x, [], [], [], True)
-        finally:
-            ww.stream_embeddings_shards = real
-        assert len(paths) >= 3 and ww.stream_shard_files("val") == paths
-        assert len(ww.load_stream("val")["times"]) > 0
+    with pytest.raises(RuntimeError):
+        _publica(monkeypatch, base, "val", x, emb=emb_falha)
+    assert ww.stream_shard_files("val") == []
+    sobra = [n for n in os.listdir(os.path.join(base, "work")) if n.startswith("stream_val_")]
+    assert sobra == [], sobra  # nada com nome público ficou para trás
+    # Nova execução: o conjunto fecha e é lido.
+    paths = _publica(monkeypatch, base, "val", x)
+    assert len(paths) >= 3 and ww.stream_shard_files("val") == paths
+    assert len(ww.load_stream("val")["times"]) > 0
 
 
-def test_falha_durante_a_publicacao_e_nova_execucao(tmp_path):
+def test_falha_durante_a_publicacao_e_nova_execucao(monkeypatch, tmp_path):
     # O manifesto é trocado por último. Uma falha antes dele deixa o conjunto incompleto:
-    # sem manifesto, ele não é cache, mesmo com os shards já nos nomes públicos.
+    # sem manifesto, ele não é cache, mesmo com os shards já gravados.
     base = str(tmp_path)
-    os.makedirs(os.path.join(base, "work"), exist_ok=True)
     x = _stream_x()
-    real = ww.os.replace
-    real_emb = ww.stream_embeddings_shards
+    real = os.replace
 
     def replace_falha(src, dst):
-        if dst.endswith(".json"):
+        if str(dst).endswith(".json"):
             raise OSError("falha de propósito ao publicar o manifesto")
         return real(src, dst)
-    with _Root(base):
-        ww.stream_embeddings_shards = _emb_ok
-        try:
-            ww.os.replace = replace_falha
-            try:
-                ww.write_stream_shards("val", x, [], [], [], True)
-            except OSError:
-                pass
-            else:
-                raise AssertionError("publicou o conjunto sem o manifesto")
-            assert ww.stream_shard_files("val") == []
-            try:
-                ww.load_stream("val")
-            except FileNotFoundError:
-                pass
-            else:
-                raise AssertionError("leu o conjunto parcial")
-        finally:
-            ww.os.replace = real
-        try:
-            paths = ww.write_stream_shards("val", x, [], [], [], True)
-        finally:
-            ww.stream_embeddings_shards = real_emb
-        assert ww.stream_shard_files("val") == paths
-        assert len(ww.load_stream("val")["times"]) > 0
+    with monkeypatch.context() as m:
+        m.setattr(ww.os, "replace", replace_falha)
+        with pytest.raises(OSError):
+            _publica(m, base, "val", x)
+        assert ww.stream_shard_files("val") == []
+        with pytest.raises(FileNotFoundError):
+            ww.load_stream("val")
+    paths = _publica(monkeypatch, base, "val", x)
+    assert ww.stream_shard_files("val") == paths
+    assert len(ww.load_stream("val")["times"]) > 0
 
 
 def _sha_de(paths):
@@ -828,7 +777,7 @@ def test_leitor_de_shard_le_so_o_intervalo_pedido(tmp_path):
     assert np.array_equal(ww.read_span(shards, 0, len(x)), x)
 
 
-def test_leitor_nao_materializa_os_shards_todos(tmp_path):
+def test_leitor_nao_materializa_os_shards_todos(monkeypatch, tmp_path):
     # Um fake que conta quantas amostras o leitor puxa de cada arquivo: pedir 1.000 amostras
     # de dois shards de 100.000 não pode trazer os shards inteiros.
     base = str(tmp_path)
@@ -842,11 +791,8 @@ def test_leitor_nao_materializa_os_shards_todos(tmp_path):
     def conta(path_, key, a, b):
         lidos.append((os.path.basename(path_), b - a))
         return real(path_, key, a, b)
-    ww._shard_read = conta
-    try:
-        got = ww.read_span(shards, 5000, 6000)
-    finally:
-        ww._shard_read = real
+    monkeypatch.setattr(ww, "_shard_read", conta)
+    got = ww.read_span(shards, 5000, 6000)
     assert np.array_equal(got, x[5000:6000])
     assert sum(d for _, d in lidos) == 1000  # só o intervalo, não os 200.000
 
@@ -920,7 +866,7 @@ def test_load_stream_nao_le_o_audio_para_contar_as_amostras(monkeypatch, tmp_pat
     assert pedidos and "x" not in pedidos, set(pedidos)
 
 
-def test_leitura_de_um_lote_nao_abre_os_outros_shards(tmp_path):
+def test_leitura_de_um_lote_nao_abre_os_outros_shards(monkeypatch, tmp_path):
     # O leitor guarda só caminho e tamanho: ler o primeiro lote não abre o áudio dos outros.
     base = str(tmp_path)
     paths = _npz_shards(base, np.zeros(300000, np.int16), 100000)
@@ -931,11 +877,8 @@ def test_leitura_de_um_lote_nao_abre_os_outros_shards(tmp_path):
     def conta(path_, key, a, b):
         abertos.append(os.path.basename(path_))
         return real(path_, key, a, b)
-    ww._shard_read = conta
-    try:
-        ww.read_span(shards, 0, 1000)
-    finally:
-        ww._shard_read = real
+    monkeypatch.setattr(ww, "_shard_read", conta)
+    ww.read_span(shards, 0, 1000)
     assert abertos == ["s0.npz"]
 
 
@@ -999,32 +942,27 @@ def _le_nada(path_, key, a, b):
     return np.zeros(1, np.int16)
 
 
-@pytest.mark.parametrize("caminho", ["model_shards", "model_par", "emb_shards", "emb_array"])
-def test_executor_recebe_uma_janela_de_lotes_e_nao_todos(monkeypatch, caminho):
+def test_executor_recebe_uma_janela_de_lotes_e_nao_todos(monkeypatch):
     # Os quatro caminhos paralelos têm 8 lotes. Um executor que recebe todos de uma vez (o `map`
     # submete a lista inteira antes do primeiro resultado) enche a memória de lotes de áudio:
     # os lotes têm que entrar aos poucos, um novo a cada resultado consumido.
     import concurrent.futures
     monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", _ExecutorFalso)
     workers = 3
-    if caminho == "model_shards":
-        n = 8 * 1800 * ww.SR
-        sc, _ = ww.model_scores_shards(_shards_falsos(n), "x", workers=workers, read=_le_nada)
-        assert len(sc) == 8
-    elif caminho == "model_par":
-        sc, _ = ww.model_scores_par(_AudioFalso(8 * 1800 * ww.SR), "x", workers=workers)
-        assert len(sc) == 8
-    elif caminho == "emb_shards":
-        n = 8 * 120 * ww.SR + 160
-        emb, _ = ww.stream_embeddings_shards(_shards_falsos(n), workers=workers, read=_le_nada)
-        assert len(emb) == 8
-    else:
-        n = 8 * 120 * ww.SR + 160
-        emb, _ = ww.stream_embeddings(None, _AudioFalso(n), workers=workers)
-        assert len(emb) == 8
-    ex = _ExecutorFalso.ultimo
-    assert ex.enviados == 8 and ex.consumidos == 8  # nenhum lote foi perdido
-    assert ex.pico <= 2 * workers, ex.pico  # e nunca mais que uma janela em trânsito
+    n_modelo, n_emb = 8 * 1800 * ww.SR, 8 * 120 * ww.SR + 160
+    caminhos = {
+        "model_shards": lambda: ww.model_scores_shards(_shards_falsos(n_modelo), "x", workers=workers,
+                                                       read=_le_nada)[0],
+        "model_par": lambda: ww.model_scores_par(_AudioFalso(n_modelo), "x", workers=workers)[0],
+        "emb_shards": lambda: ww.stream_embeddings_shards(_shards_falsos(n_emb), workers=workers,
+                                                          read=_le_nada)[0],
+        "emb_array": lambda: ww.stream_embeddings(None, _AudioFalso(n_emb), workers=workers)[0],
+    }
+    for nome, roda in caminhos.items():
+        assert len(roda()) == 8, nome
+        ex = _ExecutorFalso.ultimo
+        assert ex.enviados == 8 and ex.consumidos == 8, nome  # nenhum lote foi perdido
+        assert ex.pico <= 2 * workers, (nome, ex.pico)  # e nunca mais que uma janela em trânsito
 
 
 def test_janela_devolve_os_resultados_na_ordem_com_o_executor_de_verdade():
@@ -1055,7 +993,7 @@ def test_leitor_preguicoso_le_intervalos_e_recusa_passo(tmp_path):
         raise AssertionError("leu uma fatia de passo 2")
 
 
-def test_passada_do_model_nao_le_o_audio_todo_antes(tmp_path):
+def test_passada_do_model_nao_le_o_audio_todo_antes(monkeypatch, tmp_path):
     # O `Model` pede um lote por vez: nenhum pedido pode chegar perto do stream inteiro. Um
     # leitor que materializa tudo não faz pedido nenhum pela leitura por intervalo, e o teste
     # pega isso pela contagem de shards abertos de uma vez.
@@ -1069,12 +1007,9 @@ def test_passada_do_model_nao_le_o_audio_todo_antes(tmp_path):
     def conta(path_, key, a, b):
         pedidos.append(b - a)
         return real(path_, key, a, b)
-    ww._shard_read = conta
-    try:
-        ww.model_scores_shards(shards, "x", workers=1,
-                               scorer=lambda x: np.zeros(len(x) // ww.FRAME, np.float32))
-    finally:
-        ww._shard_read = real
+    monkeypatch.setattr(ww, "_shard_read", conta)
+    ww.model_scores_shards(shards, "x", workers=1,
+                           scorer=lambda x: np.zeros(len(x) // ww.FRAME, np.float32))
     # O maior pedido é um lote (1.800 s) mais o aquecimento, não o stream de 4.000 s.
     assert pedidos, "o Model não leu por intervalo: materializou os shards"
     assert max(pedidos) <= int(1800 * ww.SR) + int(12 * ww.SR)
@@ -1095,33 +1030,32 @@ def test_palavra_no_transcrito_fica_fora_e_fleurs_dev_nunca_entra(tmp_path):
     assert [f for f in train if "/mls/" in f and "/train/" in f]
 
 
-def test_palavra_em_nfc_e_nfd_sao_filtradas_nas_duas_formas(tmp_path):
-    # O transcrito pode vir em NFC ("ã" = U+00E3) e a palavra do JSON em NFD ("a" + U+0303).
-    # Comparar as duas formas cruas deixaria passar o áudio que tem a palavra.
-    base = str(tmp_path)
-    palavra = "pão"
-    nfd = unicodedata.normalize("NFD", palavra)
-    nfc = unicodedata.normalize("NFC", palavra)
-    assert nfd != nfc  # a palavra tem acento; sem isso o teste não prova nada
-    antigo = ww.SPOKEN
-    ww.SPOKEN = nfc  # a palavra do JSON, em NFC
-    try:
+def test_palavra_em_nfc_e_nfd_sao_filtradas_nas_quatro_combinacoes(monkeypatch, tmp_path):
+    # O mesmo acento vem composto (NFC, "ã" = U+00E3) ou decomposto (NFD, "a" + U+0303), no JSON
+    # da palavra e no transcrito. As quatro combinações têm que filtrar o áudio, no MLS e no
+    # FLEURS: normalizar só um dos lados deixava passar a palavra em NFD.
+    formas = {"nfc": unicodedata.normalize("NFC", "pão"), "nfd": unicodedata.normalize("NFD", "pão")}
+    assert formas["nfc"] != formas["nfd"]  # a palavra tem acento; sem isso o teste não prova nada
+    for i, (da_palavra, do_texto) in enumerate((a, b) for a in formas for b in formas):
+        base = str(tmp_path / f"c{i}")
+        monkeypatch.setattr(ww, "SPOKEN", formas[da_palavra])
         _tree(base, readers=8)
         mls = os.path.join(base, "data", "mls", "mls")
         with open(os.path.join(mls, "dev", "transcripts.txt"), "w", encoding="utf-8") as f:
-            f.write("dev_0\tuma frase com " + nfd + " no meio\n")  # transcrito em NFD
+            f.write("dev_0\tuma frase com " + formas[do_texto] + " no meio\n")
             f.write("dev_1\ttexto comum\n")
         with open(os.path.join(mls, "test", "transcripts.txt"), "w", encoding="utf-8") as f:
-            f.write("test_0\toutra frase com " + nfc + " no meio\n")  # transcrito em NFC
+            f.write("test_0\toutra frase com " + formas[do_texto].upper() + " no meio\n")  # caixa alta
             f.write("test_1\ttexto comum\n")
+        _tsv(os.path.join(base, "data", "fleurs", "test.tsv"),
+             [("0", "test_0.wav", "e ainda " + formas[do_texto]), ("1", "test_1.wav", "frase comum")])
         with _Root(base, _fake_seconds):
             val = ww.speech_files("val", False)
             test = ww.speech_files("test", False)
-        mls = {os.path.basename(f) for f in val + test if "/mls/" in f}
-        assert "dev_0.wav" not in mls and "test_0.wav" not in mls
-        assert "dev_1.wav" in mls  # o controle: sem a palavra, entra
-    finally:
-        ww.SPOKEN = antigo
+        usados = {os.path.basename(f) for f in val + test}
+        caso = (da_palavra, do_texto)
+        assert "dev_0.wav" not in usados and "test_0.wav" not in usados, caso  # MLS e FLEURS fora
+        assert {"dev_1.wav", "test_1.wav"} <= usados, caso  # o controle: sem a palavra, entra
 
 
 def test_layout_v1_do_mls_recupera_os_transcritos_do_arquivo(tmp_path):
@@ -1293,7 +1227,7 @@ def test_piso_nao_conta_a_duracao_de_arquivo_filtrado(tmp_path):
 
 
 # ---------------------------------------------------------------- stream
-def test_clipe_longo_para_a_construcao_com_o_nome(tmp_path):
+def test_clipe_longo_para_a_construcao_com_o_nome(monkeypatch, tmp_path):
     base = str(tmp_path)
     os.makedirs(os.path.join(base, "work"), exist_ok=True)
     longo = np.zeros(8 * ww.SR, np.int16)
@@ -1304,19 +1238,12 @@ def test_clipe_longo_para_a_construcao_com_o_nome(tmp_path):
         np.savez(os.path.join(base, "work", f"clips_{kind}_val.npz"),
                  audio=np.zeros(100, np.int16), offs=np.array([0, 100]),
                  who=np.array(["voz:x"]), text=np.array([f"{kind} curto"]))
-    antigos = (ww.ROOT, ww.speech_files, ww.read)
-    ww.ROOT = base
-    ww.speech_files = lambda role, small: ["a.wav", "b.wav", "c.wav"]
-    ww.read = lambda f: np.zeros(4800, np.float32)
-    try:
-        try:
-            ww.build_stream_ex("val", False, np.random.default_rng(1))
-        except SystemExit as e:
-            assert "jabuti comprido" in str(e)
-        else:
-            raise AssertionError("construiu o stream com um clipe de 8 s")
-    finally:
-        ww.ROOT, ww.speech_files, ww.read = antigos
+    monkeypatch.setattr(ww, "ROOT", base)
+    monkeypatch.setattr(ww, "speech_files", lambda role, small: ["a.wav", "b.wav", "c.wav"])
+    monkeypatch.setattr(ww, "read", lambda f: np.zeros(4800, np.float32))
+    with pytest.raises(SystemExit) as e:
+        ww.build_stream_ex("val", False, np.random.default_rng(1))
+    assert "jabuti comprido" in str(e.value)
 
 
 def test_shards_nao_passam_do_tamanho(tmp_path):
@@ -1445,29 +1372,42 @@ def test_leituras_de_um_lote_cruzam_o_shard_sem_prefixo(tmp_path):
     assert np.array_equal(ww.read_span(shards, 0, 10000), x)
 
 
-def test_paciencia_chega_as_curvas():
-    # `curves` repassa cada paciência ao placar: zerar a paciência na fronteira, no caminho das
-    # curvas, não pode passar.
-    chamadas = []
-    real = ww.score_stream
+# Notas na fronteira entre o shard 0 e o 1 (os shards têm 20 s, o bloco que acaba em 20,00 s é o
+# último do shard 0). Um par de blocos altos seguidos cruza a fronteira; os picos isolados só
+# existem para a paciência 1 não ser o melhor ponto da validação.
+PAR = (20.0, 20.08)
+ISOLADOS = (5.04, 10.0, 30.0, 40.0)
 
-    def espiao(sc, times, events, dur_h, thr, tol=1.0, patience=1, sources=None):
-        chamadas.append(patience)
-        return real(sc, times, events, dur_h, thr, tol=tol, patience=patience, sources=sources)
 
-    n = int(20 * ww.SR / ww.FRAME)
-    times = (np.arange(n) + 1) * DT
-    emb = np.zeros((n + 15, 96), np.float32)
-    st = {"emb": emb, "times": times, "events": [("pos", 0.5, 1.5, "voz")],
-          "hours": 2.0, "sources": None}
-    antigos = (ww.score_stream, ww.batch_scores)
-    ww.score_stream = espiao
-    ww.batch_scores = lambda net, emb_, times_: (np.full(len(times_) - 15, 0.9, np.float32), times_[15:])
-    try:
-        cv = ww.curves(None, st)
-    finally:
-        ww.score_stream, ww.batch_scores = antigos
-    assert set(chamadas) == set(ww.PATIENCES), chamadas  # cada paciência chega ao placar
+def _batch_com(altos, valor=0.9):
+    """`batch_scores` falso: nota `valor` nos blocos cujo tempo está em `altos`, zero no resto."""
+    def batch(net, emb, times):
+        tt = times[15:]
+        sc = np.zeros(len(tt), np.float32)
+        for t in altos:
+            sc[np.isclose(tt, t)] = valor
+        return sc, tt
+    return batch
+
+
+def _publica_validacao_com_a_palavra(monkeypatch, base):
+    # Uma fala da palavra em volta da fronteira; o resto é fala real sem evento.
+    _publica(monkeypatch, base, "val", np.zeros(50 * ww.SR, np.int16),
+             events=[("pos", 19.0, 21.0, "voz")], texts=["jabuti"])
+
+
+def test_paciencia_chega_as_curvas_com_o_cache_publicado(monkeypatch, tmp_path):
+    # `curves` repassa cada paciência ao placar. O par de blocos altos cruza a fronteira de
+    # shard do cache de verdade: só a paciência 2 o fecha, e só ela acerta a palavra. Zerar a
+    # paciência no caminho das curvas faria a 3 e a 4 acertarem também.
+    base = str(tmp_path)
+    _publica_validacao_com_a_palavra(monkeypatch, base)
+    monkeypatch.setattr(ww, "batch_scores", _batch_com(PAR + ISOLADOS))
+    cv = ww.curves(None, ww.load_stream("val"))
+    por = {(r["patience"], r["thr"]): r for r in cv}
+    assert por[(2, 0.5)]["recall"] == 1.0 and por[(2, 0.5)]["fa_per_h"] == 0.0
+    assert por[(3, 0.5)]["recall"] == 0.0 and por[(4, 0.5)]["recall"] == 0.0
+    assert por[(1, 0.5)]["fa_per_h"] > 0  # os picos isolados disparam com a paciência 1
     assert {r["patience"] for r in cv} == set(ww.PATIENCES)
 
 
@@ -1584,6 +1524,46 @@ def test_avaliacao_usa_a_paciencia_escolhida_na_validacao(monkeypatch, tmp_path)
     ww.cmd_eval(True)
     assert _relatorio(base)["patience_from_val"] == 3
     assert usadas == [(0.8, 3)], usadas  # o streaming oficial recebeu a paciência da validação
+
+
+def _scorer_marcador(x):
+    """Nota 1 nos blocos de 80 ms cujo primeiro valor é 7 (o marcador que o teste planta)."""
+    n = len(x) // ww.FRAME
+    return (x[: n * ww.FRAME].reshape(n, ww.FRAME)[:, 0] == 7).astype(np.float32)
+
+
+def _teste_com_marcadores(*blocos):
+    x = np.zeros(50 * ww.SR, np.int16)
+    for b in blocos:
+        x[b * ww.FRAME] = 7
+    return x
+
+
+def test_cmd_eval_cruza_a_fronteira_do_shard_com_a_paciencia_da_validacao(monkeypatch, tmp_path):
+    # Dois blocos altos seguidos, um em cada lado da fronteira dos shards do cache de teste. A
+    # validação (cache de verdade, mesmo cruzamento) escolhe a paciência 2, e o `cmd_eval` real
+    # mede o teste como um stream só: um disparo. Medir cada shard sem o outro daria zero.
+    base = str(tmp_path)
+    _publica_validacao_com_a_palavra(monkeypatch, base)
+    _publica(monkeypatch, base, "test", _teste_com_marcadores(249, 250))
+    _modelos_falsos(monkeypatch, base, _scorer_marcador, batch=_batch_com(PAR + ISOLADOS))
+    ww.cmd_eval(True)
+    rel = _relatorio(base)
+    assert rel["patience_from_val"] == 2 and rel["val_at_pick"]["recall"] == 1.0
+    oficial = rel["test_streaming_official"]
+    assert oficial["patience"] == 2 and oficial["fa_real_speech"] == 1, oficial
+
+
+def test_cmd_eval_o_refratario_cruza_a_fronteira_do_shard(monkeypatch, tmp_path):
+    # Um disparo no último segundo do shard 0 (19,28 s) e um bloco alto no primeiro segundo do 1
+    # (20,08 s, 0,8 s depois): no stream inteiro o segundo cai no 1 s surdo, e só um conta.
+    base = str(tmp_path)
+    _publica(monkeypatch, base, "val", np.zeros(50 * ww.SR, np.int16))
+    _publica(monkeypatch, base, "test", _teste_com_marcadores(240, 250))
+    _modelos_falsos(monkeypatch, base, _scorer_marcador)
+    monkeypatch.setattr(ww, "pick", lambda cv: next(r for r in cv if r["patience"] == 1 and r["thr"] == 0.5))
+    ww.cmd_eval(True)
+    assert _relatorio(base)["test_streaming_official"]["fa_real_speech"] == 1
 
 
 # ---------------------------------------------------------------- placar por fonte
@@ -1707,28 +1687,19 @@ def test_small_completa_os_pisos_com_mais_leitores(tmp_path):
     assert len(sp["test"]["readers"]) > 5
 
 
-def test_shard_do_small_tem_0_1h_e_o_stream_de_dev_dois_shards(tmp_path):
+def test_shard_do_small_tem_0_1h_e_o_stream_de_dev_dois_shards(monkeypatch, tmp_path):
     cap = int(0.1 * 3600 * ww.SR)
     assert ww.stream_shard_seconds(True) == cap
     x = np.zeros(int(0.25 * 3600 * ww.SR), np.int16)
     assert len(ww.audio_shards(x, cap)) >= 2
     # O caminho real de gravação (small) também corta em >= 2 shards de 0,1 h.
-    old = (ww.ROOT, ww.stream_embeddings_shards)
-    ww.ROOT = str(tmp_path)
+    monkeypatch.setattr(ww, "ROOT", str(tmp_path))
     os.makedirs(os.path.join(str(tmp_path), "work"), exist_ok=True)
-
-    def fake(shards, **kw):
-        n = sum(int(s["n"]) for s in shards) // ww.FRAME
-        return np.zeros((n, 96), np.float32), (np.arange(n) + 1) * ww.FRAME / ww.SR
-
-    ww.stream_embeddings_shards = fake
-    try:
-        paths = ww.write_stream_shards("val", x, [], [], [], True)
-        assert len(paths) >= 3
-        assert all(len(np.load(p)["x"]) <= cap for p in paths)
-        assert [int(np.load(p)["offset"]) for p in paths] == [0, cap, 2 * cap]
-    finally:
-        ww.ROOT, ww.stream_embeddings_shards = old
+    monkeypatch.setattr(ww, "stream_embeddings_shards", _emb_ok)
+    paths = ww.write_stream_shards("val", x, [], [], [], True)
+    assert len(paths) >= 3
+    assert all(len(np.load(p)["x"]) <= cap for p in paths)
+    assert [int(np.load(p)["offset"]) for p in paths] == [0, cap, 2 * cap]
 
 
 def test_fleurs_speakers_so_conta_quando_o_tsv_traz_a_coluna(tmp_path):
@@ -1756,20 +1727,21 @@ def _sample_eventos(voz):
     return [e + (voz,) for e in ev] if voz else ev
 
 
-@pytest.mark.parametrize("formato", ["v1", "v2"])
-def test_sample_le_o_shard_0_do_stream(monkeypatch, tmp_path, formato):
-    base = str(tmp_path)
+def test_sample_le_o_shard_0_do_stream(monkeypatch, tmp_path):
+    # Os dois formatos de cache: o v2 publicado por manifesto e o v1, de um arquivo só.
     x = _sample_audio()
-    if formato == "v2":
-        _publica(monkeypatch, base, "test", x, events=_sample_eventos("voz"), texts=["t"] * 10,
-                 shard_s=200)  # um shard só: o shard 0 é o stream
-    else:
-        _publica_v1(base, "test", x, events=_sample_eventos(None))
-    monkeypatch.setattr(ww, "ROOT", base)
-    dst = os.path.join(base, "check.wav")
-    usadas = ex.sample(dst)
-    assert len(usadas) >= 10
-    assert sf.info(dst).samplerate == 16000
+    for formato in ("v1", "v2"):
+        base = str(tmp_path / formato)
+        if formato == "v2":
+            _publica(monkeypatch, base, "test", x, events=_sample_eventos("voz"), texts=["t"] * 10,
+                     shard_s=200)  # um shard só: o shard 0 é o stream
+        else:
+            _publica_v1(base, "test", x, events=_sample_eventos(None))
+        monkeypatch.setattr(ww, "ROOT", base)
+        dst = os.path.join(base, "check.wav")
+        usadas = ex.sample(dst)
+        assert len(usadas) >= 10, formato
+        assert sf.info(dst).samplerate == 16000
 
 
 def test_sample_nao_le_um_shard_sem_manifesto(monkeypatch, tmp_path):
@@ -1797,15 +1769,3 @@ def test_third_party_tem_a_linha_do_musan():
     assert "cc0" in l and "cc by" in l and "music" in l
     assert "noise" in l or "ruído" in l
     assert "not run" in l or "drop" in l or "count" in l
-
-
-if __name__ == "__main__":
-    import glob
-    for nome, fn in list(globals().items()):
-        if nome.startswith("test_"):
-            if "tmp_path" in fn.__code__.co_varnames:
-                with tempfile.TemporaryDirectory() as d:
-                    fn(d)
-            else:
-                fn()
-            print("ok", nome)
