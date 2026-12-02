@@ -7,11 +7,14 @@ necessário (mais de 1.800 s onde o teste de igualdade pede).
 
 Roda com `.venv/bin/python -m pytest -q tests/test_negatives.py`.
 """
+import io
 import json
 import os
 import shutil
 import sys
+import tarfile
 import tempfile
+import unicodedata
 
 import numpy as np
 import soundfile as sf
@@ -36,11 +39,26 @@ def _tsv(fn, rows):
             f.write("\t".join(r) + "\n")
 
 
+def _tar_gz(members):
+    """Um .tar.gz em memória, com um membro de texto por caminho (o MLS, sem áudio)."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as t:
+        for name, text in members.items():
+            data = text.encode("utf-8")
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+    buf.seek(0)
+    return buf
+
+
 def _tree(base, readers=30, files_per_reader=5, dev_files=2, test_files=2,
-          musan_noise=30, music_license=True, word_in=()):
+          musan_noise=30, music_license=True, word_in=(), mls_transcripts=True):
     """Uma árvore com FLEURS, MLS, MUSAN e notas de licença; os áudios são minúsculos.
 
     `word_in` é um conjunto de nomes de arquivo (sem extensão) cujo transcrito leva a palavra.
+    `mls_transcripts=False` deixa o áudio do MLS no disco sem nenhum `transcripts.txt`, que é
+    como o layout extraído pela v1 ficou (ela guardava só os `.opus`).
     As durações de verdade são falsas nos testes que chamam `build_split`; aqui só importa o
     desenho dos caminhos e dos transcritos.
     """
@@ -68,9 +86,10 @@ def _tree(base, readers=30, files_per_reader=5, dev_files=2, test_files=2,
             text = (word + " no livro") if stem in word_in else f"texto {stem}"
             rows.append((stem, text))
         os.makedirs(os.path.join(mls, sub), exist_ok=True)
-        with open(os.path.join(mls, sub, "transcripts.txt"), "w", encoding="utf-8") as f:
-            for r in rows:
-                f.write("\t".join(r) + "\n")
+        if mls_transcripts:
+            with open(os.path.join(mls, sub, "transcripts.txt"), "w", encoding="utf-8") as f:
+                for r in rows:
+                    f.write("\t".join(r) + "\n")
     for r in range(1, readers + 1):
         for i in range(files_per_reader):
             stem = f"r{r}_f{i}"
@@ -83,9 +102,10 @@ def _tree(base, readers=30, files_per_reader=5, dev_files=2, test_files=2,
             if s == stem:
                 train_rows[j] = (s, word + " no texto")
     os.makedirs(os.path.join(mls, "train"), exist_ok=True)
-    with open(os.path.join(mls, "train", "transcripts.txt"), "w", encoding="utf-8") as f:
-        for r in train_rows:
-            f.write("\t".join(r) + "\n")
+    if mls_transcripts:
+        with open(os.path.join(mls, "train", "transcripts.txt"), "w", encoding="utf-8") as f:
+            for r in train_rows:
+                f.write("\t".join(r) + "\n")
 
     # MUSAN: ruído e música; a licença de cada música vem de uma nota do arquivo.
     musan = os.path.join(base, "data", "musan", "musan")
@@ -244,6 +264,106 @@ def test_palavra_no_transcrito_fica_fora_e_fleurs_dev_nunca_entra(tmp_path):
     assert not [f for f in tudo if os.path.basename(f) in ("dev_0.wav", "test_0.wav", "r1_f0.wav")]
     assert [f for f in test if "/fleurs/test/" in f]  # o teste do FLEURS entra (menos o filtrado)
     assert [f for f in train if "/mls/" in f and "/train/" in f]
+
+
+def test_palavra_em_nfc_e_nfd_sao_filtradas_nas_duas_formas(tmp_path):
+    # O transcrito pode vir em NFC ("ã" = U+00E3) e a palavra do JSON em NFD ("a" + U+0303).
+    # Comparar as duas formas cruas deixaria passar o áudio que tem a palavra.
+    base = str(tmp_path)
+    palavra = "pão"
+    nfd = unicodedata.normalize("NFD", palavra)
+    nfc = unicodedata.normalize("NFC", palavra)
+    assert nfd != nfc  # a palavra tem acento; sem isso o teste não prova nada
+    antigo = ww.SPOKEN
+    ww.SPOKEN = nfc  # a palavra do JSON, em NFC
+    try:
+        _tree(base, readers=8)
+        mls = os.path.join(base, "data", "mls", "mls")
+        with open(os.path.join(mls, "dev", "transcripts.txt"), "w", encoding="utf-8") as f:
+            f.write("dev_0\tuma frase com " + nfd + " no meio\n")  # transcrito em NFD
+            f.write("dev_1\ttexto comum\n")
+        with open(os.path.join(mls, "test", "transcripts.txt"), "w", encoding="utf-8") as f:
+            f.write("test_0\toutra frase com " + nfc + " no meio\n")  # transcrito em NFC
+            f.write("test_1\ttexto comum\n")
+        with _Root(base, _fake_seconds):
+            val = ww.speech_files("val", False)
+            test = ww.speech_files("test", False)
+        mls = {os.path.basename(f) for f in val + test if "/mls/" in f}
+        assert "dev_0.wav" not in mls and "test_0.wav" not in mls
+        assert "dev_1.wav" in mls  # o controle: sem a palavra, entra
+    finally:
+        ww.SPOKEN = antigo
+
+
+def test_layout_v1_do_mls_recupera_os_transcritos_do_arquivo(tmp_path):
+    # A v1 extraía só o áudio do MLS, então a árvore pode ter `audio/` e nenhum
+    # `transcripts.txt`. `data` recupera os transcritos do próprio .tar.gz antes de montar o
+    # split; sem isso o áudio do MLS ficava elegível e sem transcrito.
+    base = str(tmp_path)
+    _tree(base, readers=8, mls_transcripts=False)
+    baixados = []
+
+    def urlopen_falso(url, timeout=None):
+        baixados.append(url)
+        return _tar_gz({
+            "mls/dev/transcripts.txt": "dev_0\ttexto comum do dev\n",
+            "mls/test/transcripts.txt": "test_0\ttexto comum do teste\n",
+            "mls/train/transcripts.txt": "r1_f0\ttexto comum do treino\n",
+        })
+    with _Root(base, _fake_seconds):
+        ww.ensure_mls_transcripts(urlopen=urlopen_falso)
+    assert baixados == [ww.URLS["mls"]]
+    for sub in ("dev", "test", "train"):
+        fn = os.path.join(base, "data", "mls", "mls", sub, "transcripts.txt")
+        assert os.path.exists(fn), sub
+    # O split passa a ver o áudio: com transcrito, o arquivo entra.
+    with _Root(base, _fake_seconds):
+        assert ww._mls_files("dev") and ww._mls_files("test") and ww._mls_files("train")
+
+
+def test_layout_v1_do_mls_sem_transcrito_recuperavel_bloqueia(tmp_path):
+    # Se os transcritos não puderem ser recuperados, o áudio fica sem transcrito: `data`
+    # para com BLOQUEIO antes de qualquer `gen`, em vez de montar um split às cegas.
+    base = str(tmp_path)
+    _tree(base, readers=8, mls_transcripts=False)
+
+    def urlopen_falso(url, timeout=None):
+        raise OSError("sem rede")
+    with _Root(base, _fake_seconds):
+        try:
+            ww.ensure_mls_transcripts(urlopen=urlopen_falso)
+        except SystemExit as e:
+            assert "BLOQUEIO" in str(e)
+        else:
+            raise AssertionError("seguiu sem os transcritos do MLS")
+
+
+def test_audio_de_mls_sem_transcrito_nao_entra(tmp_path):
+    # Sem transcrito não há como saber se o áudio tem a palavra: fica fora de todo split,
+    # mesmo que alguém apague os transcritos depois da extração.
+    base = str(tmp_path)
+    _tree(base, readers=8)
+    for sub in ("dev", "test", "train"):
+        os.remove(os.path.join(base, "data", "mls", "mls", sub, "transcripts.txt"))
+    with _Root(base, _fake_seconds):
+        assert ww._mls_files("dev") == []
+        assert ww._mls_files("test") == []
+        assert ww._mls_files("train") == []
+
+
+def test_piso_nao_conta_a_duracao_de_arquivo_filtrado(tmp_path):
+    # O piso vale para o áudio que entra. Os 24 arquivos de MLS dev somam 12 h e todos têm a
+    # palavra, então saem no filtro; com o MUSAN dev (2 h), faltam 10 h, que vêm de 5 leitores
+    # de 2 h. Contando os arquivos filtrados, o dev já nasceria com 14 h e nenhum leitor seria
+    # chamado; o que de fato entra em `speech_files("val")` ficaria 10 h abaixo do piso.
+    base = str(tmp_path)
+    _tree(base, readers=30, files_per_reader=2, dev_files=24, test_files=2,
+          word_in={f"dev_{i}" for i in range(24)})
+    with _Root(base, _fake_seconds):
+        sp = ww.build_split(False)
+        reais = ww.files_hours(ww.speech_files("val", False))
+    assert sp["val"]["hours"] >= 12.0 and reais >= 12.0
+    assert len(sp["val"]["readers"]) == 5
 
 
 # ---------------------------------------------------------------- stream

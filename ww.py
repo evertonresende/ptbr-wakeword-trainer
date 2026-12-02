@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import unicodedata
 import urllib.request
 
 import numpy as np
@@ -173,7 +174,12 @@ def take_whole(files, cap_h):
 
 
 def _has_word(text):
-    return SPOKEN in (text or "").lower()
+    """A palavra no transcrito, com as duas formas Unicode reduzidas a NFC antes de comparar.
+
+    O mesmo acento pode vir composto ("ã") ou decomposto ("a" + til), e sem fixar a forma o
+    áudio com a palavra passaria pelo filtro.
+    """
+    return unicodedata.normalize("NFC", SPOKEN) in unicodedata.normalize("NFC", (text or "").lower())
 
 
 def _fleurs_texts(sub):
@@ -220,7 +226,11 @@ def fleurs_speakers(sub):
 
 
 def _mls_texts(sub):
-    """transcripts.txt do MLS: chaves por caminho, nome e stem, porque o formato varia."""
+    """transcripts.txt do MLS: chaves por caminho, nome e stem, porque o formato varia.
+
+    Sem o transcrito nenhum arquivo do split é lido: um áudio sem transcrito não tem como ser
+    conferido contra a palavra, então `_mls_files` o descarta.
+    """
     out = {}
     for fn in glob.glob(path("data", "mls", "*", sub, "transcripts.txt")):
         with open(fn, encoding="utf-8", errors="replace") as f:
@@ -233,6 +243,59 @@ def _mls_texts(sub):
                 for name in (key, os.path.basename(key), os.path.splitext(os.path.basename(key))[0]):
                     out.setdefault(name, text)
     return out
+
+
+def _mls_texts_missing():
+    """Os splits do MLS cujo áudio está no disco e que ficaram sem `transcripts.txt`."""
+    missing = []
+    for sub in ("train", "dev", "test"):
+        audio = []
+        for ext in ("*.opus", "*.wav"):
+            audio += glob.glob(path("data", "mls", "*", sub, "audio", "*", "*", ext))
+        if audio and not glob.glob(path("data", "mls", "*", sub, "transcripts.txt")):
+            missing.append(sub)
+    return missing
+
+
+def ensure_mls_transcripts(urlopen=None):
+    """Recupera do .tar.gz do MLS os `transcripts.txt` que a extração da v1 não guardou.
+
+    A v1 extraía só o `.opus`, então a árvore pode ter o áudio e nenhum transcrito; sem eles o
+    áudio não pode ser filtrado e o split ficaria sem a fonte. Se a recuperação falhar e ainda
+    faltar transcrito, para com BLOQUEIO: melhor não rodar do que rodar sem o filtro.
+    """
+    missing = _mls_texts_missing()
+    if not missing:
+        return []
+    urlopen = urlopen or urllib.request.urlopen
+    st = time.time()
+    try:
+        with urlopen(URLS["mls"], timeout=60) as r, tarfile.open(fileobj=r, mode="r|gz") as t:
+            for m in t:
+                if not m.isfile() or os.path.basename(m.name) != "transcripts.txt":
+                    continue
+                # O membro é `<raiz>/<split>/transcripts.txt`; o caminho relativo é o do membro,
+                # como o `untar_stream` o extrairia, para ficar ao lado do áudio já extraído.
+                parts = os.path.normpath(m.name).replace("\\", "/").split("/")
+                if len(parts) < 3 or parts[-2] not in ("train", "dev", "test"):
+                    continue
+                if parts[0] in ("", ".", "..") or os.path.isabs(m.name):
+                    continue
+                dst = path("data", "mls", *parts)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                f = t.extractfile(m)
+                if f is None:
+                    continue
+                with open(dst, "wb") as out:
+                    out.write(f.read())
+    except (OSError, tarfile.TarError) as e:
+        p("transcritos do MLS: falhou", e)
+    found = [s for s in missing if glob.glob(path("data", "mls", "*", s, "transcripts.txt"))]
+    if len(found) < len(missing):
+        raise SystemExit(f"BLOQUEIO: o áudio do MLS está em {missing} sem transcripts.txt e não deu "
+                         f"para recuperar (recuperados: {found or 'nenhum'})")
+    p(f"transcritos do MLS recuperados do arquivo: {found} em {time.time() - st:.0f}s")
+    return found
 
 
 def _mls_text(fn, texts):
@@ -252,12 +315,15 @@ def _mls_text(fn, texts):
 
 
 def _mls_files(sub):
-    """Opus (e os wav dos testes) do MLS cujo transcrito não tem a palavra."""
+    """Opus (e os wav dos testes) do MLS cujo transcrito não tem a palavra.
+
+    Áudio sem transcrito fica de fora: sem ele não há como saber se a palavra está no arquivo.
+    """
     texts = _mls_texts(sub)
     fs = []
     for ext in ("*.opus", "*.wav"):
         fs += glob.glob(path("data", "mls", "*", sub, "audio", "*", "*", ext))
-    return sorted(f for f in fs if not _has_word(_mls_text(f, texts)))
+    return sorted(f for f in fs if _mls_text(f, texts) and not _has_word(_mls_text(f, texts)))
 
 
 def _reader_of(fn):
@@ -274,7 +340,7 @@ def _reader_files(rid, sub="train"):
     fs = []
     for ext in ("*.opus", "*.wav"):
         fs += glob.glob(path("data", "mls", "*", sub, "audio", str(rid), "*", ext))
-    return sorted(f for f in fs if not _has_word(_mls_text(f, texts)))
+    return sorted(f for f in fs if _mls_text(f, texts) and not _has_word(_mls_text(f, texts)))
 
 
 def _libri_files():
@@ -532,7 +598,9 @@ def download_data(small):
     # O MLS entra também no small: o smoke tem que tocar os caminhos novos (T21).
     if not glob.glob(path("data", "mls", "*", "test", "audio")):
         untar_stream(URLS["mls"], path("data", "mls"),
-                     lambda n: n.endswith(".opus") or os.path.basename(n) in ("transcripts.txt", "speakers.txt"))
+                     lambda n: n.endswith(".opus") or os.path.basename(n) == "transcripts.txt")
+    # Um layout extraído pela v1 tem o áudio e nenhum transcrito: recupera antes do split.
+    ensure_mls_transcripts()
     # MUSAN: música e ruído, com as notas de licença que vêm no arquivo.
     if not glob.glob(path("data", "musan", "**", "noise"), recursive=True):
         for url in URLS["musan"]:
