@@ -427,6 +427,8 @@ def _readers(files_by_reader, dev_base, test_base, small):
         if dev_base >= floors["val"] and test_base >= floors["test"]:
             break
         sel, h = take_whole(files_by_reader.get(rid, []), cap)
+        if not sel:
+            continue  # um leitor sem arquivo dentro do teto não é falante de nenhum split
         if dev_base < floors["val"]:
             dev.append(rid)
             dev_base += h
@@ -1002,13 +1004,16 @@ def write_stream_shards(split, x, events, texts, sources, small):
         paths.append(fn)
     shards = load_audio_shards(paths)
     emb, times = stream_embeddings_shards(shards)
+    del shards  # solta os memmaps antes de trocar os arquivos
     # Cada quadro mora no shard que contém o fim do seu áudio; a série juntada fica na ordem do tempo.
     idx = np.searchsorted(np.array(starts), times * SR, side="right") - 1
     idx = np.clip(idx, 0, len(parts) - 1)
     for i, fn in enumerate(paths):
         d = np.load(fn)
-        np.savez(fn, x=d["x"], offset=d["offset"], events=d["events"], texts=d["texts"], sources=d["sources"],
+        tmp = f"{fn}.tmp{os.getpid()}.npz"  # np.savez não acrescenta .npz se já terminar assim
+        np.savez(tmp, x=d["x"], offset=d["offset"], events=d["events"], texts=d["texts"], sources=d["sources"],
                  hours=d["hours"], emb=emb[idx == i].astype(np.float16), times=times[idx == i])
+        os.replace(tmp, fn)  # novo inode: um memmap antigo continua válido até ser coletado
     return paths
 
 
