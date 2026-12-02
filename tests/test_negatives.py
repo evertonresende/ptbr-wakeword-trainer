@@ -662,6 +662,25 @@ def test_lotes_em_transito_ficam_limitados(tmp_path):
     assert len(list(kb)) == 2  # o caminho paralelo não enxerga mais que isso de cada vez
 
 
+def test_leitor_preguicoso_le_intervalos_e_recusa_passo(tmp_path):
+    # `load_stream(with_x=True)` expõe o áudio como leitor de intervalos: ele lê o pedaço e
+    # falha num passo diferente de 1, em vez de devolver uma série fora de ordem.
+    base = str(tmp_path)
+    x = np.arange(50000, dtype=np.int16)
+    paths = _npz_shards(base, x, 20000)
+    lazy = ww._LazyShards(ww.load_audio_shards(paths))
+    assert len(lazy) == len(x)
+    assert np.array_equal(lazy[100:200], x[100:200])
+    assert np.array_equal(lazy[0:1000], x[0:1000])
+    assert lazy[-1] == x[-1]  # índice negativo conta a partir do fim
+    try:
+        lazy[::2]
+    except IndexError:
+        pass
+    else:
+        raise AssertionError("leu uma fatia de passo 2")
+
+
 def test_passada_do_model_nao_le_o_audio_todo_antes(tmp_path):
     # O `Model` pede um lote por vez: nenhum pedido pode chegar perto do stream inteiro. Um
     # leitor que materializa tudo não faz pedido nenhum pela leitura por intervalo, e o teste

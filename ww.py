@@ -1649,8 +1649,15 @@ class _LazyShards:
 
     def __getitem__(self, key):
         if not isinstance(key, slice):
-            return read_span(self.shards, int(key), int(key) + 1)[0]
-        a, b, _ = key.indices(self.n)
+            a = int(key)
+            if a < 0:
+                a += self.n
+            return read_span(self.shards, a, a + 1)[0]
+        a, b, step = key.indices(self.n)
+        if step != 1:
+            # Um passo diferente leria intervalos fora de ordem; melhor falhar que devolver
+            # uma série errada para uma medição.
+            raise IndexError("_LazyShards só lê fatias de passo 1")
         if b <= a:
             return np.zeros(0, np.int16)
         return read_span(self.shards, a, b)
