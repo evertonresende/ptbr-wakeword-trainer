@@ -1212,24 +1212,68 @@ def write_stream_shards(split, x, events, texts, sources, small):
     return paths
 
 
+def _npy_header(f):
+    """(forma, tipo, quantos bytes o cabeçalho ocupa) do começo de um `.npy` aberto em binário."""
+    version = np.lib.format.read_magic(f)
+    if version == (1, 0):
+        shape, fortran, dtype = np.lib.format.read_array_header_1_0(f)
+    elif version == (2, 0):
+        shape, fortran, dtype = np.lib.format.read_array_header_2_0(f)
+    else:
+        shape, fortran, dtype = np.lib.format._read_array_header(f, version)
+    return shape, dtype, f.tell()
+
+
+def _shard_header(fn, key="x"):
+    """(forma, tipo) do membro `key` de um `.npz`, sem ler o áudio dele."""
+    import zipfile
+    with zipfile.ZipFile(fn) as z, z.open(f"{key}.npy") as f:
+        shape, dtype, _ = _npy_header(f)
+    return shape, dtype
+
+
+def _shard_read(path_, key, a, b):
+    """Lê [a, b) amostras do membro `key` de um `.npz`, sem materializar o membro inteiro.
+
+    `np.load(..., mmap_mode="r")` não ajuda: o áudio de um `.npz` (mesmo `savez` sem
+    compressão) vem como `ndarray` materializado, porque o membro é um zip deflate. Aqui o
+    zip é aberto e só a fatia pedida é descomprimida.
+    """
+    import zipfile
+    with zipfile.ZipFile(path_) as z, z.open(f"{key}.npy") as f:
+        # O cabeçalho do `.npy` tem tamanho variável: lê só ele para achar o início do áudio.
+        _, dtype, header = _npy_header(f)
+        start = header + a * dtype.itemsize
+        f.seek(start)
+        raw = f.read((b - a) * dtype.itemsize)
+    return np.frombuffer(raw, dtype=dtype)
+
+
 def load_audio_shards(paths):
-    """Abre os shards (memmap no áudio) para as passadas lerem trechos sem carregar tudo."""
+    """Abre os shards sem carregar o áudio: só o tamanho, o deslocamento e o caminho.
+
+    O áudio é lido sob demanda por `read_span`, que descomprime só o intervalo pedido. Assim o
+    leitor não retém os shards inteiros na memória.
+    """
     out = []
     for fn in paths:
-        d = np.load(fn, mmap_mode="r")
-        out.append({"path": fn, "x": d["x"], "offset": int(d["offset"])})
+        shape, _ = _shard_header(fn, "x")
+        with np.load(fn) as d:
+            offset = int(d["offset"])
+        out.append({"path": fn, "n": int(shape[0]), "offset": offset})
     out.sort(key=lambda s: s["offset"])
     return out
 
 
-def read_span(shards, a, b):
+def read_span(shards, a, b, read=None):
     """Lê [a, b) em amostras do stream inteiro, em ordem, dos shards que o contêm."""
+    read = read or _shard_read
     out = []
     for s in shards:
-        off, arr = int(s["offset"]), s["x"]
-        lo, hi = max(a, off) - off, min(b, off + len(arr)) - off
+        off, n = int(s["offset"]), int(s["n"])
+        lo, hi = max(a, off) - off, min(b, off + n) - off
         if hi > lo:
-            out.append(np.asarray(arr[lo:hi]))
+            out.append(read(s["path"], "x", lo, hi))
     return np.concatenate(out) if out else np.zeros(0, np.int16)
 
 
@@ -1245,9 +1289,17 @@ def _stream_chunk(job):
     return _stream_chunk_with(job, lambda seg: features(ncpu=1)._get_embeddings(seg))
 
 
-def _stream_jobs(n, chunk, warm, phase, span):
-    """Os lotes da passada inteira, em coordenadas do stream inteiro (o `phase` é pulado uma vez)."""
+def _stream_jobs(n, chunk, warm, phase, span, limit=None):
+    """Os lotes da passada inteira, entregues sob demanda (o `phase` é pulado uma vez).
+
+    É um gerador: nenhum lote é lido antes de o executor pedi-lo. Com `limit`, para depois de
+    tantos lotes, que é o que o caminho paralelo usa para não montar a lista inteira.
+    """
+    k = 0
     for s in range(0, n, chunk):
+        if limit is not None and k >= limit:
+            return
+        k += 1
         a = max(0, s - warm)
         yield (span(phase + a, phase + min(s + chunk, n)), a, s)
 
@@ -1262,9 +1314,9 @@ def stream_embeddings(F, x, chunk=120 * SR, warm=4 * SR, phase=160,
     """
     from concurrent.futures import ProcessPoolExecutor
     n = len(x) - phase
-    jobs = list(_stream_jobs(n, chunk, warm, phase, lambda a, b: x[a:b]))
     if workers <= 1 or embed is not None:
         emb = embed or (lambda seg: features(ncpu=1)._get_embeddings(seg))
+        jobs = _stream_jobs(n, chunk, warm, phase, lambda a, b: x[a:b])
         parts = [_stream_chunk_with(j, emb) for j in jobs]
     else:
         # NÃO encurtar o pedaço: com 12 s o embedding já sai diferente da passada inteira (medido) e só os
@@ -1272,22 +1324,32 @@ def stream_embeddings(F, x, chunk=120 * SR, warm=4 * SR, phase=160,
         # 6 processos de 120 s estouraram 8 GB, por isso menos processos aqui.
         # processo novo por pedaço: o processo que fica vai juntando memória (medido 1,85 GB cada)
         with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn"), max_tasks_per_child=1) as ex:
-            parts = list(ex.map(_stream_chunk, jobs))
+            parts = list(ex.map(_stream_chunk, _jobs_batches(n, chunk, warm, phase, lambda a, b: x[a:b])))
     return np.concatenate([e for e, _ in parts]), (np.concatenate([t for _, t in parts]) + phase) / SR
 
 
+def _jobs_batches(n, chunk, warm, phase, span, batch=4):
+    """O gerador de lotes entregue ao executor em blocos pequenos, nunca a lista inteira.
+
+    O executor consome cada bloco antes de o gerador produzir o próximo, então o áudio de no
+    máximo `batch` lotes fica em trânsito de cada vez.
+    """
+    return _em_blocos(_stream_jobs(n, chunk, warm, phase, span), batch=batch)
+
+
 def stream_embeddings_shards(shards, chunk=120 * SR, warm=4 * SR, phase=160,
-                             workers=int(os.environ.get("WW_STREAM_WORKERS", 3)), embed=None):
+                             workers=int(os.environ.get("WW_STREAM_WORKERS", 3)), embed=None,
+                             read=None):
     """A mesma passada, lendo cada lote dos shards que o contêm (nenhum shard guarda prefixo)."""
     from concurrent.futures import ProcessPoolExecutor
-    n = sum(len(s["x"]) for s in shards) - phase
-    jobs = list(_stream_jobs(n, chunk, warm, phase, lambda a, b: read_span(shards, a, b)))
+    n = sum(int(s["n"]) for s in shards) - phase
+    span = lambda a, b: read_span(shards, a, b, read=read)
     if workers <= 1 or embed is not None:
         emb = embed or (lambda seg: features(ncpu=1)._get_embeddings(seg))
-        parts = [_stream_chunk_with(j, emb) for j in jobs]
+        parts = [_stream_chunk_with(j, emb) for j in _stream_jobs(n, chunk, warm, phase, span)]
     else:
         with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn"), max_tasks_per_child=1) as ex:
-            parts = list(ex.map(_stream_chunk, jobs))
+            parts = list(ex.map(_stream_chunk, _jobs_batches(n, chunk, warm, phase, span)))
     return np.concatenate([e for e, _ in parts]), (np.concatenate([t for _, t in parts]) + phase) / SR
 
 
@@ -1337,19 +1399,39 @@ def model_scores_par(x, onnx_fn, seg=1800 * SR, warm=12 * SR, workers=WORKERS, s
     return sc, (np.arange(len(sc)) + 1) * FRAME / SR
 
 
-def model_scores_shards(shards, onnx_fn, seg=1800 * SR, warm=12 * SR, workers=WORKERS, scorer=None):
-    """A passada do `Model` lendo cada lote dos shards, com os mesmos grids da passada inteira."""
+def _model_jobs_shards(shards, seg, warm, onnx_fn, scorer, read=None):
+    """Os lotes do `Model`, um de cada vez: nenhum áudio é lido antes de o lote ser pedido."""
+    total = sum(int(s["n"]) for s in shards)
+    for s in range(0, total, seg):
+        a = max(0, s - warm)
+        yield (read_span(shards, a, s + seg, read=read), onnx_fn, (s - a) // FRAME, scorer)
+
+
+def model_scores_shards(shards, onnx_fn, seg=1800 * SR, warm=12 * SR, workers=WORKERS, scorer=None,
+                        read=None):
+    """A passada do `Model` lendo cada lote dos shards, com os mesmos grids da passada inteira.
+
+    Os lotes saem de um gerador: só o áudio de um lote (e o de `_em_blocos` no caminho
+    paralelo) fica em memória por vez, em vez da lista inteira de lotes de áudio.
+    """
     from concurrent.futures import ProcessPoolExecutor
     assert seg % FRAME == 0 and warm % FRAME == 0
-    total = sum(len(s["x"]) for s in shards)
-    jobs = [(read_span(shards, max(0, s - warm), s + seg), onnx_fn, (s - max(0, s - warm)) // FRAME, scorer)
-            for s in range(0, total, seg)]
+    jobs = _model_jobs_shards(shards, seg, warm, onnx_fn, scorer, read=read)
     if workers <= 1 or scorer is not None:
         sc = np.concatenate([_model_job(j) for j in jobs])
     else:
         with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn")) as ex:
-            sc = np.concatenate(list(ex.map(_model_job, jobs)))
+            sc = np.concatenate(list(ex.map(_model_job, _em_blocos(jobs))))
     return sc, (np.arange(len(sc)) + 1) * FRAME / SR
+
+
+def _em_blocos(it, batch=4):
+    """Entrega qualquer gerador de lotes ao executor em blocos pequenos, nunca como lista."""
+    while True:
+        bloco = [j for _, j in zip(range(batch), it)]
+        if not bloco:
+            return
+        yield from bloco
 
 
 def triggers(sc, times, thr, refractory=1.0, patience=1):
@@ -1515,17 +1597,40 @@ def load_stream(split, with_x=False):
                 "sources": None, "hours": float(d["hours"]), "shards": []}
     emb, times, events, texts, sources, total = [], [], [], [], [], 0
     for fn in paths:
-        d = np.load(fn)
-        emb.append(d["emb"].astype(np.float32))
-        times.append(d["times"])
-        events += json.loads(str(d["events"]))
-        texts += json.loads(str(d["texts"]))
-        sources += [(a, b, n) for a, b, n in json.loads(str(d["sources"]))]
-        total += len(d["x"])
-    return {"x": np.concatenate([np.load(f)["x"] for f in paths]) if with_x else None,
+        with np.load(fn) as d:
+            emb.append(d["emb"].astype(np.float32))
+            times.append(d["times"])
+            events += json.loads(str(d["events"]))
+            texts += json.loads(str(d["texts"]))
+            sources += [(a, b, n) for a, b, n in json.loads(str(d["sources"]))]
+            total += int(d["x"].shape[0])
+    # O áudio não é carregado: `x` fica como os shards e as passadas leem intervalos sob demanda.
+    x = None
+    if with_x:
+        x = _LazyShards(load_audio_shards(paths))
+    return {"x": x,
             "emb": np.concatenate(emb), "times": np.concatenate(times),
             "events": normalize_events(events), "texts": texts, "sources": sources,
             "hours": total / SR / 3600, "shards": paths}
+
+
+class _LazyShards:
+    """O áudio de um stream em shards, lido por intervalo: `x[a:b]` nunca carrega o todo."""
+
+    def __init__(self, shards):
+        self.shards = shards
+        self.n = sum(int(s["n"]) for s in shards)
+
+    def __len__(self):
+        return self.n
+
+    def __getitem__(self, key):
+        if not isinstance(key, slice):
+            return read_span(self.shards, int(key), int(key) + 1)[0]
+        a, b, _ = key.indices(self.n)
+        if b <= a:
+            return np.zeros(0, np.int16)
+        return read_span(self.shards, a, b)
 
 
 def streams(small, splits=("val", "test"), with_x=False):

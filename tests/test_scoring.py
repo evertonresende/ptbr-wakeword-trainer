@@ -411,7 +411,7 @@ def test_streams_grava_o_texto_de_cada_fala_junto_do_evento(tmp_path=None):
     ww.place = posicionar_falso
 
     def embeddings_falsos(shards, **kw):
-        n = sum(len(s["x"]) for s in shards) // ww.FRAME
+        n = sum(int(s["n"]) for s in shards) // ww.FRAME
         return np.zeros((n, 96), np.float32), (np.arange(n) + 1) * ww.FRAME / ww.SR
 
     ww.stream_embeddings_shards = embeddings_falsos

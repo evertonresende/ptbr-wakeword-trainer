@@ -429,7 +429,7 @@ def test_cmd_data_checa_o_split_antes_de_gerar(tmp_path):
 
 # ---------------------------------------------------------------- shards e manifesto
 def _emb_ok(shards, **kw):
-    n = sum(len(s["x"]) for s in shards) // ww.FRAME
+    n = sum(int(s["n"]) for s in shards) // ww.FRAME
     return np.zeros((n, 96), np.float32), (np.arange(n) + 1) * ww.FRAME / ww.SR
 
 
@@ -553,6 +553,108 @@ def test_cache_v1_sem_manifesto_continua_legivel(tmp_path):
 
 
 # ---------------------------------------------------------------- leitura sob demanda
+def _npz_shards(base, x, max_n):
+    """Shards `.npz` de verdade, como os que o `write_stream_shards` grava."""
+    paths, off = [], 0
+    for i, part in enumerate(ww.audio_shards(x, max_n)):
+        fn = os.path.join(base, f"s{i}.npz")
+        np.savez(fn, x=part, offset=off)
+        paths.append(fn)
+        off += len(part)
+    return paths
+
+
+def test_leitor_de_shard_le_so_o_intervalo_pedido(tmp_path):
+    # O `np.load(mm, mmap_mode="r")` de um `.npz` devolve `ndarray`: o membro inteiro vem para
+    # a memória. O leitor tem que abrir o zip e ler só o intervalo pedido de cada shard.
+    base = str(tmp_path)
+    x = np.arange(300000, dtype=np.int16)
+    paths = _npz_shards(base, x, 100000)
+    shards = ww.load_audio_shards(paths)
+    assert sum(int(s["n"]) for s in shards) == len(x)
+    # O leitor não pode guardar o áudio: só o tamanho e de onde ler.
+    assert not any(isinstance(s.get("x"), np.ndarray) and s["x"].size > 1 for s in shards)
+    assert np.array_equal(ww.read_span(shards, 150000, 160000), x[150000:160000])
+    assert np.array_equal(ww.read_span(shards, 0, len(x)), x)
+
+
+def test_leitor_nao_materializa_os_shards_todos(tmp_path):
+    # Um fake que conta quantas amostras o leitor puxa de cada arquivo: pedir 1.000 amostras
+    # de dois shards de 100.000 não pode trazer os shards inteiros.
+    base = str(tmp_path)
+    n = 200000
+    x = np.zeros(n, np.int16)
+    paths = _npz_shards(base, x, 100000)
+    shards = ww.load_audio_shards(paths)
+    lidos = []
+    real = ww._shard_read
+
+    def conta(path_, key, a, b):
+        lidos.append((os.path.basename(path_), b - a))
+        return real(path_, key, a, b)
+    ww._shard_read = conta
+    try:
+        got = ww.read_span(shards, 5000, 6000)
+    finally:
+        ww._shard_read = real
+    assert np.array_equal(got, x[5000:6000])
+    assert sum(d for _, d in lidos) == 1000  # só o intervalo, não os 200.000
+
+
+def test_leitura_de_um_lote_nao_abre_os_outros_shards(tmp_path):
+    # O leitor guarda só caminho e tamanho: ler o primeiro lote não abre o áudio dos outros.
+    base = str(tmp_path)
+    paths = _npz_shards(base, np.zeros(300000, np.int16), 100000)
+    shards = ww.load_audio_shards(paths)
+    abertos = []
+    real = ww._shard_read
+
+    def conta(path_, key, a, b):
+        abertos.append(os.path.basename(path_))
+        return real(path_, key, a, b)
+    ww._shard_read = conta
+    try:
+        ww.read_span(shards, 0, 1000)
+    finally:
+        ww._shard_read = real
+    assert abertos == ["s0.npz"]
+
+
+def test_lotes_em_transito_ficam_limitados(tmp_path):
+    # Os lotes são entregues sob demanda: o gerador nunca vira lista dos lotes todos.
+    n = int(4000 * ww.SR)  # 4.000 s de stream: muitos lotes de 120 s
+    span = lambda a, b: np.zeros(b - a, np.int16)
+    jobs = ww._stream_jobs(n - 160, 120 * ww.SR, 4 * ww.SR, 160, span)
+    assert not isinstance(jobs, list) and not isinstance(jobs, tuple)
+    kb = ww._stream_jobs(n - 160, 120 * ww.SR, 4 * ww.SR, 160, span, limit=2)
+    assert len(list(kb)) == 2  # o caminho paralelo não enxerga mais que isso de cada vez
+
+
+def test_passada_do_model_nao_le_o_audio_todo_antes(tmp_path):
+    # O `Model` pede um lote por vez: nenhum pedido pode chegar perto do stream inteiro. Um
+    # leitor que materializa tudo não faz pedido nenhum pela leitura por intervalo, e o teste
+    # pega isso pela contagem de shards abertos de uma vez.
+    base = str(tmp_path)
+    n = int(4000 * ww.SR)
+    paths = _npz_shards(base, np.zeros(n, np.int16), int(1000 * ww.SR))
+    shards = ww.load_audio_shards(paths)
+    pedidos = []
+    real = ww._shard_read
+
+    def conta(path_, key, a, b):
+        pedidos.append(b - a)
+        return real(path_, key, a, b)
+    ww._shard_read = conta
+    try:
+        ww.model_scores_shards(shards, "x", workers=1,
+                               scorer=lambda x: np.zeros(len(x) // ww.FRAME, np.float32))
+    finally:
+        ww._shard_read = real
+    # O maior pedido é um lote (1.800 s) mais o aquecimento, não o stream de 4.000 s.
+    assert pedidos, "o Model não leu por intervalo: materializou os shards"
+    assert max(pedidos) <= int(1800 * ww.SR) + int(12 * ww.SR)
+
+
 # ---------------------------------------------------------------- filtro da palavra
 def test_palavra_no_transcrito_fica_fora_e_fleurs_dev_nunca_entra(tmp_path):
     base = str(tmp_path)
@@ -788,7 +890,7 @@ def _shards_de(x, max_n, base):
     for i, p in enumerate(ww.audio_shards(x, max_n)):
         fn = os.path.join(base, f"s{i}.npz")
         np.savez(fn, x=p, offset=off)
-        shards.append({"path": fn, "x": p, "offset": off})
+        shards.append({"path": fn, "n": len(p), "offset": off})
         off += len(p)
     return shards
 
@@ -876,7 +978,7 @@ def test_shard_do_small_tem_0_1h_e_o_stream_de_dev_dois_shards(tmp_path):
     os.makedirs(os.path.join(str(tmp_path), "work"), exist_ok=True)
 
     def fake(shards, **kw):
-        n = sum(len(s["x"]) for s in shards) // ww.FRAME
+        n = sum(int(s["n"]) for s in shards) // ww.FRAME
         return np.zeros((n, 96), np.float32), (np.arange(n) + 1) * ww.FRAME / ww.SR
 
     ww.stream_embeddings_shards = fake
