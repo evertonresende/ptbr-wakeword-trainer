@@ -135,8 +135,9 @@ pack_one() {  # $1 = work|test, $2 = nome do tar
   local list; list=$(mktemp) || return 1
   python ww.py cache members "$1" "${ARGS[@]}" > "$list" || { rm -f "$list"; return 1; }
   if [ -s "$list" ]; then
-    tar -cf "$WW_SAVE/$2.tmp" -C work -T "$list" || { rm -f "$list"; return 1; }
-    mv -f "$WW_SAVE/$2.tmp" "$WW_SAVE/$2" || { rm -f "$list"; return 1; }
+    # Um tar que escreve parte dos bytes e falha não deixa o temporário no destino.
+    tar -cf "$WW_SAVE/$2.tmp" -C work -T "$list" || { rm -f "$list" "$WW_SAVE/$2.tmp"; return 1; }
+    mv -f "$WW_SAVE/$2.tmp" "$WW_SAVE/$2" || { rm -f "$list" "$WW_SAVE/$2.tmp"; return 1; }
     (cd "$WW_SAVE" && sha256sum "$2" > "$2.sha256") || { rm -f "$list"; return 1; }
   else
     echo "nada de $1 para empacotar em $2" >&2

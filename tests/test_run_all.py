@@ -1338,6 +1338,24 @@ def test_sha256_errado_do_tar_para_antes_do_data_com_manifesto_e_report_certos(t
         assert arvore(os.path.join(base, "work")) == antes, flag
 
 
+def test_tar_que_escreve_um_prefixo_e_falha_nao_deixa_o_temporario_no_destino(tmp_path):
+    # O `tar -cf` escreve bytes no `<tar>.tmp` e falha: o temporário não pode ficar no destino. Um tar de cada tipo.
+    real = shutil.which("tar")
+    for tar in ("work.tar", "test.tar"):
+        base, destino = str(tmp_path / f"run-{tar}"), str(tmp_path / f"save-{tar}")
+        montar(base)
+        escrever_work(base, dict(stream_falso("val"), **dict(stream_falso("test"), **{"stamp.json": b"{}"})))
+        # só falha o tar que se pede: o outro roda de verdade
+        escrever(os.path.join(base, "bin", "tar"),
+                 "#!/usr/bin/env bash\nif [ \"$1\" = -cf ] && [ \"${2##*/}\" = \"%s.tmp\" ]; then\n"
+                 "  printf 'prefixo do tar' > \"$2\"; echo 'tar quebrou no meio' >&2; exit 2\nfi\nexec %s \"$@\"\n" % (tar, real))
+        r = rodar(base, save=destino)
+        assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), tar
+        assert "tar quebrou no meio" in r.stderr, (tar, r.stderr)
+        assert not [n for n in lista(destino) if n.endswith(".tmp")], (tar, lista(destino))
+        assert tar not in lista(destino) and tar + ".sha256" not in lista(destino), tar
+
+
 def test_falha_de_pack_ou_de_unpack_termina_em_failed(tmp_path):
     # pack: o tar falha
     base, destino = str(tmp_path / "run"), str(tmp_path / "save")
