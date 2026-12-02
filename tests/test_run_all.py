@@ -1168,6 +1168,33 @@ def test_extracao_que_falha_sozinha_termina_em_failed_antes_do_data(tmp_path):
         assert "data" in etapas(base2), flag  # o controle alcança o data: só o `tar -xf` do stub falha
 
 
+def test_sha256_errado_do_tar_para_antes_do_data_com_manifesto_e_report_certos(tmp_path):
+    # O par tar–report é bom: o manifesto, os shards e os hashes do report batem. Só o .sha256 ao lado do tar é
+    # outro. Sem esse par, o gate recusa antes por falta de report, e a conferência do sha256 nunca é exercida.
+    for flag, split, tar in (("cache", "val", "work.tar"), ("test_cache", "test", "test.tar")):
+        completo = stream_falso(split)
+        arq = dict(completo, **{"stamp.json": b"{}"} if flag == "cache" else {})
+        base, origem = str(tmp_path / f"run-{flag}"), str(tmp_path / f"origem-{flag}")
+        montar(base)
+        escrever_work(base, {"keep.bin": b"antes"})
+        os.makedirs(origem)
+        fazer_tar(os.path.join(origem, tar), arq)
+        relatorio(origem, shards_sha256={split: shards_de(completo)})
+        # o controle: com o .sha256 certo o mesmo par passa e alcança o data
+        ctrl = str(tmp_path / f"run-ctrl-{flag}")
+        montar(ctrl)
+        rodar(ctrl, dev_only=(flag == "cache"), **{flag: origem})
+        assert "data" in etapas(ctrl), flag
+        with open(os.path.join(origem, tar + ".sha256"), "w", encoding="utf-8") as f:
+            f.write("0" * 64 + f"  {tar}\n")
+        antes = arvore(os.path.join(base, "work"))
+        r = rodar(base, dev_only=(flag == "cache"), **{flag: origem})
+        assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), flag
+        assert f"sha256 de {origem}/{tar} não confere" in r.stderr, (flag, r.stderr)
+        assert "data" not in etapas(base) and "eval" not in etapas(base), flag
+        assert arvore(os.path.join(base, "work")) == antes, flag
+
+
 def test_falha_de_pack_ou_de_unpack_termina_em_failed(tmp_path):
     # pack: o tar falha
     base, destino = str(tmp_path / "run"), str(tmp_path / "save")
@@ -1187,15 +1214,6 @@ def test_falha_de_pack_ou_de_unpack_termina_em_failed(tmp_path):
         f.write(sha_de(b"isto nao e um tar" * 100) + "  work.tar\n")
     r = rodar(base2, cache=origem)
     assert r.returncode != 0 and any("FAILED" in l for l in stages(base2)) and "data" not in etapas(base2)
-    # o .sha256 não confere com o tar
-    base3, origem3 = str(tmp_path / "run3"), str(tmp_path / "origem3")
-    montar(base3)
-    os.makedirs(origem3)
-    fazer_tar(os.path.join(origem3, "work.tar"), {"stamp.json": b"{}"})
-    with open(os.path.join(origem3, "work.tar.sha256"), "w", encoding="utf-8") as f:
-        f.write("0" * 64 + "  work.tar\n")
-    r = rodar(base3, cache=origem3)
-    assert r.returncode != 0 and lista(os.path.join(base3, "work")) == [] and "data" not in etapas(base3)
     # a pasta do cache não tem work.tar
     base4 = str(tmp_path / "run4")
     montar(base4)
