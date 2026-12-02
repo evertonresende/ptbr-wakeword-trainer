@@ -1249,6 +1249,14 @@ def _sweep_stream_files(split, keep):
     acabou de publicar: o conjunto citado é sabido sem reler o manifesto, e nenhuma falha de
     leitura vira "nada publicado". Leva a geração trocada e as sobras de tentativas que falharam
     ou morreram (shards, `.emb.npz` e temporários do manifesto). Só mexe nos nomes do split.
+
+    Pressupõe um único publicador por `work/`, e a republicação pressupõe os leitores do split
+    encerrados: a varredura apaga tudo do split que não é a geração recém-publicada. Duas
+    chamadas de `streams()` ao mesmo tempo no mesmo `work/` apagam os arquivos uma da outra, e
+    um `_LazyShards` aberto antes da troca perde os shards que lê; as duas terminam em
+    `FileNotFoundError`. O fluxo planejado não tem nenhuma das duas sobreposições: o
+    `run_all.sh` roda `train`, `eval` e `sample` em sequência, e os `gen --part` terminam antes
+    do `train`.
     """
     prefix = f"stream_{split}_"
     for n in os.listdir(path("work")):
