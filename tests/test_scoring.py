@@ -121,16 +121,19 @@ def test_recall_por_voz_e_pior_voz():
 
 
 def test_recall_no_limite_de_fa():
+    # Um ponto EXATAMENTE no limite (FA/h == 0,5 e == 1,0) é elegível e vence os de FA/h
+    # menor. Com `<=` os recalls são 0,90 e 0,95; trocar por `<` derruba para 0,85 e 0,90.
     curva = [
         {"thr": 0.9, "patience": 1, "recall": 0.95, "fa_per_h": 2.0},
-        {"thr": 0.8, "patience": 1, "recall": 0.90, "fa_per_h": 0.45},
+        {"thr": 0.8, "patience": 1, "recall": 0.85, "fa_per_h": 0.45},
+        {"thr": 0.75, "patience": 1, "recall": 0.90, "fa_per_h": 0.5},
         {"thr": 0.7, "patience": 1, "recall": 0.80, "fa_per_h": 0.2},
-        {"thr": 0.6, "patience": 1, "recall": 0.99, "fa_per_h": 0.9},
-        {"thr": 0.5, "patience": 1, "recall": 0.85, "fa_per_h": 1.0},
+        {"thr": 0.6, "patience": 1, "recall": 0.92, "fa_per_h": 0.9},
+        {"thr": 0.5, "patience": 1, "recall": 0.95, "fa_per_h": 1.0},
     ]
     r = ww.recall_at_fa(curva)
     assert r["fa<=0.5"]["recall"] == 0.90
-    assert r["fa<=1.0"]["recall"] == 0.99
+    assert r["fa<=1.0"]["recall"] == 0.95
 
 
 def test_palavra_invalida_falha_cedo(tmp_path=None):
