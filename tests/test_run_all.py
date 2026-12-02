@@ -661,6 +661,21 @@ def test_o_diagnostico_do_run_e_publicado_byte_a_byte_como_no_run_log(tmp_path):
         assert open(os.path.join(destino, "run_all.log"), "rb").read() == open(os.path.join(base, "run.log"), "rb").read(), modo
 
 
+def test_o_log_do_run_so_e_copiado_depois_de_o_tee_acabar(tmp_path):
+    # Um tee que só grava depois de ler tudo e de uma pausa: copiar o log sem esperar o processo que o grava
+    # publicaria um arquivo sem as linhas do motivo.
+    real = shutil.which("tee")
+    base, destino = str(tmp_path / "run"), str(tmp_path / "save")
+    montar(base)
+    escrever(os.path.join(base, "bin", "tee"),
+             "#!/usr/bin/env bash\nt=$(mktemp)\ncat > \"$t\"\nsleep 0.5\n%s \"$@\" < \"$t\"\nrm -f \"$t\"\n" % real)
+    r = rodar(base, save=destino, log="run.log", cache=str(tmp_path / "sem-cache"))
+    assert r.returncode != 0
+    run_log = open(os.path.join(base, "run.log"), "rb").read()
+    assert b"WW_CACHE" in run_log
+    assert open(os.path.join(destino, "run_all.log"), "rb").read() == run_log
+
+
 def test_nome_da_palavra_que_nao_e_texto_valido_nao_vira_nome_de_arquivo(tmp_path):
     # `"name": 123` e `"name": "modelo\n"` o ww.py recusa. O script lê o nome antes dele, só com a biblioteca
     # padrão: 123 virava "123", e o fim de linha de "modelo\n" era cortado pela substituição de comando. Com um
