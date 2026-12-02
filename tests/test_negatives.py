@@ -697,6 +697,65 @@ def test_falha_na_troca_do_manifesto_deixa_o_cache_antigo_intacto(monkeypatch, t
         [os.path.basename(p) for p in a] + ["stream_val.json"])  # nenhum arquivo da tentativa
 
 
+def _interrompe_logo_depois_do_manifesto(monkeypatch):
+    """O `os.replace` do manifesto roda de verdade e um Ctrl-C chega antes de ele voltar ao chamador."""
+    real = os.replace
+
+    def replace(src, dst):
+        real(src, dst)
+        if str(dst).endswith(".json"):
+            raise KeyboardInterrupt("interrupção logo depois da troca do manifesto")
+    monkeypatch.setattr(ww.os, "replace", replace)
+
+
+def test_interrupcao_depois_da_troca_do_manifesto_nao_apaga_a_geracao_publicada(monkeypatch, tmp_path):
+    # Quando a troca conclui e o Ctrl-C chega antes de o `os.replace` voltar, o manifesto em disco
+    # já nomeia a geração nova: a limpeza da exceção tem que ler esse manifesto e deixar os
+    # arquivos que ele cita. Apagá-los deixava um manifesto sem nenhum shard acessível.
+    x = _sample_audio()
+    eventos = _sample_eventos("voz")
+    for caso in ("primeira", "republicacao"):
+        base = str(tmp_path / caso)
+        if caso == "republicacao":
+            antigos = _publica(monkeypatch, base, "test", np.zeros(50 * ww.SR, np.int16), shard_s=200)
+        with monkeypatch.context() as m:
+            _interrompe_logo_depois_do_manifesto(m)
+            with pytest.raises(KeyboardInterrupt):
+                _publica(m, base, "test", x, events=eventos, texts=["t"] * 10, shard_s=200)
+        monkeypatch.setattr(ww, "ROOT", base)
+        paths = ww.stream_shard_files("test")
+        assert len(paths) == 1 and os.path.exists(paths[0]), caso  # os arquivos do manifesto existem
+        assert len(ww.load_stream("test", with_x=True)["x"]) == len(x), caso
+        dst = os.path.join(base, "check.wav")
+        assert len(ex.sample(dst)) >= 10, caso
+        # A geração antiga, se havia, fica até a próxima publicação varrer: não é lida, mas não some.
+        nomes = {n for n in os.listdir(os.path.join(base, "work")) if n.startswith("stream_test")}
+        antiga = {os.path.basename(p) for p in antigos} if caso == "republicacao" else set()
+        assert nomes == {os.path.basename(paths[0]), "stream_test.json"} | antiga, (caso, nomes)
+        _publica(monkeypatch, base, "test", x, events=eventos, texts=["t"] * 10, shard_s=200)
+        resto = {n for n in os.listdir(os.path.join(base, "work")) if n.startswith("stream_test")}
+        assert len(resto) == 2 and not (resto & antiga), (caso, resto)  # a seguinte limpa a antiga
+
+
+def test_interrupcao_antes_da_troca_do_manifesto_apaga_so_a_geracao_nova(monkeypatch, tmp_path):
+    # O contraponto: o manifesto em disco ainda nomeia a geração antiga, que fica; a nova sai.
+    base = str(tmp_path)
+    antigos = _publica(monkeypatch, base, "val", np.full(50 * ww.SR, 1, np.int16))
+    hashes = _sha_de(antigos)
+    real = os.replace
+
+    def replace(src, dst):
+        if str(dst).endswith(".json"):
+            raise KeyboardInterrupt("interrupção antes da troca do manifesto")
+        return real(src, dst)
+    monkeypatch.setattr(ww.os, "replace", replace)
+    with pytest.raises(KeyboardInterrupt):
+        _publica(monkeypatch, base, "val", np.full(70 * ww.SR, 2, np.int16))
+    assert ww.stream_shard_files("val") == antigos and _sha_de(antigos) == hashes
+    assert sorted(os.listdir(os.path.join(base, "work"))) == sorted(
+        [os.path.basename(p) for p in antigos] + ["stream_val.json"])
+
+
 def test_cache_de_nomes_numerados_segue_legivel_e_sobrevive_a_falha(monkeypatch, tmp_path):
     # O cache da rodada anterior usa `stream_<split>_<i>.npz` e um manifesto que os nomeia.
     base = str(tmp_path)

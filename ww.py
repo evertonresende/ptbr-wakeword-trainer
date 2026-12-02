@@ -1304,8 +1304,17 @@ def write_stream_shards(split, x, events, texts, sources, small):
         os.replace(mtmp, man)
     except BaseException:
         # Uma falha não deixa arquivo desta geração: o cache anterior (se havia) fica intacto.
+        # Quem diz o que está publicado é o manifesto em disco, não o ponto em que a exceção
+        # chegou: se a troca concluiu e a interrupção veio antes de o `os.replace` voltar, ele já
+        # nomeia esta geração, e apagá-la deixaria um manifesto sem nenhum shard.
+        try:
+            published = set(_manifest_names(split))
+        except (OSError, ValueError):  # manifesto ilegível: nada está publicado
+            published = set()
         for fn in files:
             for leftover in (fn, f"{fn}.emb.npz"):
+                if os.path.basename(leftover) in published:
+                    continue
                 try:
                     os.remove(leftover)
                 except OSError:
