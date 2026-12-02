@@ -4,8 +4,9 @@
 # Uma célula que estoura o tempo não mata o treino. Progresso em stage.txt; log por etapa em *.log.
 # GEN_PARTS = processos de TTS em paralelo na mesma GPU (padrão 3).
 # WW_SMALL=1 = versão pequena: --small em toda chamada do ww.py (o work/ fica marcado como small).
-# WW_SAVE=<pasta> = copia para lá o que sobrevive ao runtime, no fim e também quando o run falha. Nunca pode ser a
-#   pasta de WW_CACHE, WW_TEST_CACHE ou WW_HEAD (recusa logo no começo, sem tocar nela).
+# WW_SAVE=<pasta> = copia para lá o que sobrevive ao runtime, no fim e também quando o run falha. Só o que este run
+#   escreveu: o destino perde, no começo, o que a execução anterior deixou com os nomes do script. Nunca pode
+#   ser a pasta de WW_CACHE, WW_TEST_CACHE ou WW_HEAD (recusa logo no começo, sem tocar nela).
 #   Também empacota work/ em $WW_SAVE/work.tar (depois do feats e do eval) e, na execução completa, os
 #   artefatos oficiais do teste em $WW_SAVE/test.tar, cada um com o .sha256 ao lado.
 # WW_DEV_ONLY=1 = --dev-only em toda chamada do ww.py: sem caminho de teste (sem sample, sem test.tar).
@@ -17,15 +18,18 @@ cd "$(dirname "$0")/.."
 st() { echo "$(date -u +%H:%M:%S) $*" >> stage.txt; }
 info() { echo "$*" >> run_info.txt; }
 # O que vale a pena guardar fora do runtime: o registro, o progresso, os logs e os arquivos
-# pequenos que o export e o check precisam depois. Só copia o que existir.
+# pequenos que o export e o check precisam depois. Só copia o que existir e que este run escreveu.
 save() {
   [ -n "${WW_SAVE:-}" ] || return 0
   mkdir -p "$WW_SAVE" 2>/dev/null || { echo "WW_SAVE não pôde ser criado" >&2; return 0; }
-  for f in stage.txt run_info.txt *.log; do
+  # O registro e o progresso recomeçam a cada run (no começo deste script). Os logs e o que está em out/ só
+  # saem se este run os escreveu: o que é de antes de `$mark` ficou da execução anterior (um check.wav
+  # oficial num run sem sample, o report.json de um run que parou antes do eval) e não é deste run.
+  for f in stage.txt run_info.txt; do
     [ -e "$f" ] && cp -f "$f" "$WW_SAVE"/ 2>/dev/null || true
   done
-  for f in out/report.json out/val_pick.json out/head.pt out/*.onnx out/check.wav; do
-    [ -e "$f" ] && cp -f "$f" "$WW_SAVE"/ 2>/dev/null || true
+  for f in *.log out/report.json out/val_pick.json out/head.pt out/*.onnx out/check.wav; do
+    [ -e "$f" ] && [ "$f" -nt "$mark" ] && cp -f "$f" "$WW_SAVE"/ 2>/dev/null || true
   done
   for f in models/melspectrogram.onnx models/embedding_model.onnx; do
     [ -e "$f" ] && cp -f "$f" "$WW_SAVE"/ 2>/dev/null || true
@@ -38,6 +42,14 @@ die() { echo "$*" >&2; st "FAILED ($*)"; kill $(jobs -p) 2>/dev/null || true; sa
 # código real da etapa (sem o `exit`, o status vira o da última linha do trap).
 on_err() { rc=$?; st "FAILED (exit $rc), veja os *.log"; kill $(jobs -p) 2>/dev/null || true; save; exit "$rc"; }
 trap on_err ERR
+# Nada da execução anterior entra no que este run publica. O progresso e o registro recomeçam aqui
+# (o stage.txt só cresce, e o save() copiava o de antes junto). `$mark` marca o começo: o save() só leva
+# o que foi escrito depois dele. O sleep dá folga ao relógio dos arquivos, que anda em passos de até 10 ms:
+# o que já existia fica estritamente antes do marcador, e o que o run escreve, depois.
+rm -f stage.txt run_info.txt
+mark=$(mktemp) || exit 1
+trap 'rm -f "$mark"' EXIT
+sleep 0.02
 # A pasta de save nunca é pasta de origem deste run (WW_CACHE, WW_TEST_CACHE, WW_HEAD): nem pelo mesmo
 # caminho, nem por um link, nem por um caminho com `..`. Esta recusa vem antes de tudo (do setup e de toda
 # outra recusa) e sem o save(), que copiaria o stage.txt e os logs para dentro da pasta que não pode mudar.
@@ -47,6 +59,12 @@ if [ -n "${WW_SAVE:-}" ]; then
       st "FAILED (WW_SAVE é pasta de origem deste run: $src)"; echo "WW_SAVE não pode ser pasta de origem" >&2; exit 1
     fi
   done
+  # O destino também recomeça: o que ele guardava da execução anterior (um test.tar e o .sha256 dele, um
+  # check.wav, um report.json) não pode ficar ao lado do que este run publica. Só os nomes que o script escreve.
+  for f in stage.txt run_info.txt work.tar work.tar.sha256 test.tar test.tar.sha256 report.json val_pick.json head.pt check.wav; do
+    rm -f "$WW_SAVE/$f" 2>/dev/null || true
+  done
+  rm -f "$WW_SAVE"/*.log "$WW_SAVE"/*.onnx "$WW_SAVE"/*.tmp 2>/dev/null || true
 fi
 SMALL=()
 if [ "${WW_SMALL:-}" = "1" ]; then SMALL=(--small); fi
@@ -89,8 +107,6 @@ pack_work() {
   pack_one work work.tar || return 1
   if [ "$small" = 0 ] && [ "$dev" = 0 ]; then pack_one test test.tar || return 1; fi
 }
-# Antes do setup: se ele falhar, o save() não leva o run_info.txt de uma execução anterior.
-rm -f run_info.txt
 st setup; bash colab/setup.sh > setup.log 2>&1
 # Registro da execução: comando, commit, data, máquina e versões. Nada absoluto, nem host name.
 : > run_info.txt

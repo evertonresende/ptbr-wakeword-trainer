@@ -17,6 +17,7 @@ import socket
 import subprocess
 import sys
 import tarfile
+import time
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUN_ALL = os.path.join(RAIZ, "colab", "run_all.sh")
@@ -37,6 +38,12 @@ if [ -n "${WW_FAIL:-}" ] && [ "$*" = "$WW_FAIL" ]; then
   echo "stub falhou de propósito: $*" >&2
   exit 1
 fi
+# as saídas que cada etapa escreve em out/: o que o save() publica tem que ter nascido neste run
+if [ "$1" = "ww.py" ] && [ "$2" = "train" ]; then
+  mkdir -p out; for f in head.pt val_pick.json jabuti.onnx; do echo novo > "out/$f"; done
+fi
+if [ "$1" = "ww.py" ] && [ "$2" = "eval" ]; then mkdir -p out; echo novo > out/report.json; fi
+if [ "$1" = "export_tflite.py" ] && [ "$2" = "sample" ]; then mkdir -p out; echo novo > "$3"; fi
 exit 0
 """
 
@@ -94,12 +101,21 @@ def montar_setup_falha(base):
     )
 
 
+def envelhecer(*caminhos):
+    """Marca arquivos como da execução anterior: modificados bem antes de qualquer run."""
+    antes = time.time() - 3600
+    for c in caminhos:
+        os.utime(c, (antes, antes))
+
+
 def montar_artefatos(base):
-    # Os arquivos pequenos que o save() e o du devem enxergar. Só o nome importa aqui.
+    # Os arquivos pequenos que o save() e o du devem enxergar. Só o nome importa aqui. Os de out/ são de
+    # um run anterior (envelhecidos): o save() só leva o que o run escreve de novo, como o models/.
     for d in ("data", "out", "models"):
         os.makedirs(os.path.join(base, d))
-    for nome in ("report.json", "val_pick.json", "head.pt", "myword.onnx", "check.wav"):
+    for nome in ("report.json", "val_pick.json", "head.pt", "jabuti.onnx", "check.wav"):
         escrever(os.path.join(base, "out", nome), "x")
+        envelhecer(os.path.join(base, "out", nome))
     for nome in ("melspectrogram.onnx", "embedding_model.onnx"):
         escrever(os.path.join(base, "models", nome), "x")
 
@@ -327,8 +343,10 @@ def test_ww_save_copia_apos_sucesso(tmp_path):
     assert r.returncode == 0, r.stderr
     nomes = set(os.listdir(destino))
     assert {"stage.txt", "run_info.txt", "setup.log", "data.log", "eval.log", "sample.log"} <= nomes
-    assert {"report.json", "val_pick.json", "head.pt", "myword.onnx", "check.wav"} <= nomes
+    assert {"report.json", "val_pick.json", "head.pt", "jabuti.onnx", "check.wav"} <= nomes  # escritos neste run
     assert {"melspectrogram.onnx", "embedding_model.onnx"} <= nomes
+    with open(os.path.join(destino, "report.json"), encoding="utf-8") as f:
+        assert f.read() == "novo\n"  # o do run, não o "x" que estava em out/
     with open(os.path.join(destino, "stage.txt"), encoding="utf-8") as f:
         assert f.read().rstrip().endswith("ALLDONE")
 
@@ -338,14 +356,91 @@ def test_ww_save_copia_apos_falha(tmp_path):
     destino = os.path.join(str(tmp_path), "save")
     montar(base)
     montar_artefatos(base)
-    r = rodar(base, fail="ww.py train", save=destino)
+    r = rodar(base, fail="ww.py eval", save=destino)
     assert r.returncode != 0
     nomes = set(os.listdir(destino))
-    assert {"stage.txt", "run_info.txt", "setup.log", "train.log"} <= nomes
-    assert {"report.json", "head.pt", "myword.onnx", "check.wav"} <= nomes
+    assert {"stage.txt", "run_info.txt", "setup.log", "eval.log"} <= nomes
+    assert {"head.pt", "jabuti.onnx", "val_pick.json"} <= nomes  # o train deste run escreveu
+    assert "report.json" not in nomes and "check.wav" not in nomes  # o eval e o sample não rodaram
     assert {"melspectrogram.onnx", "embedding_model.onnx"} <= nomes
     with open(os.path.join(destino, "stage.txt"), encoding="utf-8") as f:
         assert "FAILED" in f.read()
+
+
+def antigos(base, destino):
+    """O que a execução anterior deixou: em out/ e nos logs do diretório de trabalho (envelhecidos), e no destino."""
+    os.makedirs(os.path.join(base, "out"), exist_ok=True)
+    velhos = [os.path.join(base, "out", n) for n in ("report.json", "val_pick.json", "head.pt", "jabuti.onnx", "check.wav")]
+    velhos += [os.path.join(base, n) for n in ("train.log", "sample.log", "drop.log")]
+    for v in velhos:
+        escrever(v, "OLD " + os.path.basename(v))
+    envelhecer(*velhos)
+    escrever(os.path.join(base, "stage.txt"), "00:00:00 ALLDONE OLD\n")
+    os.makedirs(destino, exist_ok=True)
+    for n in ("report.json", "val_pick.json", "head.pt", "jabuti.onnx", "check.wav", "test.tar", "test.tar.sha256",
+              "work.tar", "work.tar.sha256", "train.log", "sample.log", "stage.txt", "run_info.txt"):
+        escrever(os.path.join(destino, n), "OLD " + n)
+    escrever(os.path.join(destino, "notas.txt"), "meu")
+
+
+def so_o_novo(destino):
+    """Nada no destino é de antes, e o arquivo alheio ficou onde estava."""
+    for n in lista(destino):
+        if n == "notas.txt":
+            assert open(os.path.join(destino, n)).read() == "meu"
+        else:
+            assert b"OLD" not in open(os.path.join(destino, n), "rb").read(), n
+
+
+def test_save_nao_publica_saida_de_execucao_anterior_depois_de_alldone(tmp_path):
+    cab = b"cabeca escolhida"
+    escolhida = str(tmp_path / "escolhida")
+    os.makedirs(escolhida)
+    for n, d in (("head.pt", cab), ("jabuti.onnx", b"onnx escolhido")):
+        with open(os.path.join(escolhida, n), "wb") as f:
+            f.write(d)
+    relatorio(escolhida, head_sha256=sha_de(cab), onnx_sha256=sha_de(b"onnx escolhido"))
+    for modo, extra in (("dev-only", {"dev_only": True}), ("smoke", {"small": True}), ("cabeça escolhida", {"head": escolhida})):
+        base, destino = str(tmp_path / f"run-{modo}"), str(tmp_path / f"save-{modo}")
+        montar(base)
+        escrever_work(base, {"stamp.json": b"{}"})
+        antigos(base, destino)
+        r = rodar(base, save=destino, **extra)
+        assert r.returncode == 0 and stages(base)[-1].endswith("ALLDONE"), (modo, r.stderr)
+        assert not any("OLD" in l for l in stages(base)), modo  # o stage.txt recomeça a cada run
+        so_o_novo(destino)
+        nomes = lista(destino)
+        assert "test.tar" not in nomes and "test.tar.sha256" not in nomes, modo  # sem teste, sem o de antes
+        assert open(os.path.join(destino, "report.json")).read() == "novo\n", modo
+        assert membros(os.path.join(destino, "work.tar")) == ["stamp.json"], modo
+        assert ("check.wav" in nomes) == (modo == "smoke" or modo == "cabeça escolhida"), modo
+        assert ("val_pick.json" in nomes) == (modo != "cabeça escolhida"), modo  # sem train, o de antes não vale
+        assert ("train.log" in nomes) == (modo != "cabeça escolhida"), modo
+
+
+def test_recusa_antes_do_data_nao_publica_saida_de_execucao_anterior(tmp_path):
+    r0 = str(tmp_path / "r0")
+    os.makedirs(r0)
+    fazer_tar(os.path.join(r0, "test.tar"), {"clips_pos_test.npz": b"t"})
+    origem = str(tmp_path / "origem")
+    os.makedirs(origem)
+    fazer_tar(os.path.join(origem, "work.tar"), {"stamp.json": b"{}", "stream_test.json": b"[]"})
+    casos = {"flags incompatíveis": {"dev_only": True, "test_cache": r0}, "nome de teste no work.tar": {"cache": origem},
+             "setup que falha": {}}
+    for i, (caso, extra) in enumerate(casos.items()):
+        base, destino = str(tmp_path / f"run{i}"), str(tmp_path / f"save{i}")
+        montar(base)
+        if caso == "setup que falha":
+            montar_setup_falha(base)
+        antigos(base, destino)
+        r = rodar(base, save=destino, **extra)
+        assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), caso
+        so_o_novo(destino)
+        nomes = lista(destino)
+        for n in ("report.json", "val_pick.json", "head.pt", "jabuti.onnx", "check.wav", "test.tar", "test.tar.sha256",
+                  "work.tar", "work.tar.sha256", "train.log", "sample.log"):
+            assert n not in nomes, (caso, n)
+        assert "stage.txt" in nomes and "notas.txt" in nomes, caso
 
 
 # ---------------------------------------------------------------- caches, dev-only, fixture, cabeça (T22)
