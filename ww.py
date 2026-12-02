@@ -2387,7 +2387,7 @@ def cache_verify(kind, folder, small=False):
 
 
 def cmd_cache(sub, rest, small=False):
-    """`ww.py cache members <work|test>`, `name`, `gate <work|test> <tar> [<pasta de origem>]` e
+    """`ww.py cache members <work|test>`, `gate <work|test> <tar> [<pasta de origem>]` e
     `verify <dev|test|head> <pasta>`.
 
     Quem restaura e empacota (run_all.sh) usa o tar e o sha256sum; estas decisões leem JSON.
@@ -2397,9 +2397,6 @@ def cmd_cache(sub, rest, small=False):
         names = cache_members(rest[0])
         if names:
             print("\n".join(names))
-        return 0
-    if sub == "name":  # o nome da palavra: o ONNX da cabeça escolhida é out/<nome>.onnx
-        print(NAME)
         return 0
     if sub == "gate":
         bad = cache_check(rest[0], rest[1], rest[2] if len(rest) > 2 else None, small)
