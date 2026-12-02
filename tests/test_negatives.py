@@ -413,6 +413,9 @@ def test_registro_que_nomeia_mais_de_uma_faixa_nao_licencia_nenhuma(tmp_path):
         "mesmo_nome_sem_extensao": (["m3.wav", "m3.flac"], ["m3\tCC BY 4.0"], False),
         "ambiguo_e_diferente": (["m3.wav", "m3.flac"],
                                 ["m3.wav\tCC BY 4.0", "m3.flac\tCC BY 4.0", "m3\tCC BY-NC 4.0"], False),
+        # O registro ambíguo lido antes dos outros: a ordem das notas não decide.
+        "ambiguo_antes": (["m3.wav", "m3.flac"],
+                          ["m3\tCC BY 4.0", "m3.wav\tCC BY 4.0", "m3.flac\tCC BY 4.0"], False),
         "nome_inteiro_e_sem_extensao": (["m3.wav", "m3.wav.flac"],
                                         ["m3.wav\tCC BY 4.0", "m3.wav.flac\tCC BY 4.0"], False),
         # O contraponto: cada registro nomeia uma faixa só, e as cinco ficam.
