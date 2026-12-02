@@ -4,6 +4,7 @@ import glob
 import os
 import sys
 import tempfile
+import types
 
 import numpy as np
 
@@ -415,6 +416,64 @@ def test_parte_do_gen_sem_cota_nenhuma_e_pulada():
     assert ww.part_n(2, "test", (2, 3)) == 0
     assert ww.part_n(2, "test", (0, 3)) == 1
     assert ww.part_n(600, "test", (2, 3)) == 120
+
+
+def _motores_falsos():
+    """Módulos falsos de torch, piper e kokoro: síntese de 0,1 s, sem instalar nada."""
+    class Voz:
+        class config:
+            sample_rate = ww.SR
+
+        def synthesize(self, texto, syn_config=None):
+            return [types.SimpleNamespace(audio_float_array=np.full(1600, 0.1, np.float32))]
+
+    class Clipe:
+        class audio:
+            @staticmethod
+            def cpu():
+                return types.SimpleNamespace(numpy=lambda: np.full(2400, 0.1, np.float32))
+
+    piper = types.ModuleType("piper")
+    piper.SynthesisConfig = lambda **kw: kw
+    piper.PiperVoice = types.SimpleNamespace(load=lambda fn: Voz())
+    kokoro = types.ModuleType("kokoro")
+    kokoro.KPipeline = lambda **kw: (lambda texto, voice=None, speed=1.0: [Clipe()])
+    torch = types.ModuleType("torch")
+    torch.set_num_threads = lambda n: None
+    return {"torch": torch, "piper": piper, "kokoro": kokoro}
+
+
+def test_cmd_gen_pula_a_parte_sem_cota_e_nao_grava_npz(tmp_path=None):
+    # Com menos falas que vozes a parte pode não ter cota nenhuma: a antiga condição só olhava
+    # se algum falante caía na parte, então synthe_all não devolvia fala e save_clips quebrava
+    # em np.concatenate([]). A parte tem que ser pulada e nenhum npz dela pode aparecer.
+    base = str(tmp_path) if tmp_path else tempfile.mkdtemp()
+    raiz, cnt, parte = ww.ROOT, ww.COUNTS, ww.PART
+    frases, dev = ww.sentences, ww.device
+    ww.ROOT = base
+    ww.COUNTS, ww.PART = {"test": (2, 2, 2)}, (0, 3)
+    ww.sentences = lambda split: ["uma frase comum de teste", "outra frase comum aqui"]
+    ww.device = lambda: "cpu"
+    antes = {k: sys.modules.get(k) for k in ("torch", "piper", "kokoro")}
+    sys.modules.update(_motores_falsos())
+    try:
+        ww.cmd_gen(False)  # a parte 0/3 tem cota: grava 1 fala de cada tipo
+        work = os.path.join(base, "work")
+        for kind in ("pos", "neg", "sent"):
+            d = np.load(os.path.join(work, f"clips_{kind}_test.p0of3.npz"))
+            assert len(d["who"]) == 1 and len(d["offs"]) == 2
+        ww.PART = (2, 3)  # os falantes desta parte têm cota 0
+        assert ww.part_n(2, "test", (2, 3)) == 0
+        ww.cmd_gen(False)
+        assert not [n for n in os.listdir(work) if ".p2of3." in n]
+    finally:
+        ww.ROOT, ww.COUNTS, ww.PART = raiz, cnt, parte
+        ww.sentences, ww.device = frases, dev
+        for k, v in antes.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
 
 
 if __name__ == "__main__":
