@@ -556,6 +556,43 @@ def test_hash_do_teste_le_so_os_shards_de_teste(monkeypatch, tmp_path):
     assert len(ww.cache_verify("test", origem)) == 3  # 50 s em shards de 20 s
 
 
+def test_hash_exige_a_lista_inteira_que_o_report_publicou(monkeypatch, tmp_path):
+    # Manifesto ausente, shard ausente e lista truncada: cada shard que sobrou tem o hash certo,
+    # mas o conjunto não é o do report, e o conferido para antes de qualquer pontuação.
+    for kind, split, pasta in (("dev", "val", "origem"), ("test", "test", "r0")):
+        base = str(tmp_path / f"run-{kind}")
+        _work_de_um_run_completo(monkeypatch, base)
+        origem = str(tmp_path / pasta)
+        completo = _shards_do_work(base, split)
+        assert len(completo) == 3
+        _relatorio_de(origem, shards_sha256={split: completo})
+        assert ww.cache_verify(kind, origem) == []
+        man = os.path.join(base, "work", f"stream_{split}.json")
+        com_manifesto = open(man, encoding="utf-8").read()
+        nomes = json.loads(com_manifesto)
+        os.rename(man, man + ".fora")  # manifesto ausente, shards todos lá
+        assert ww.cache_verify(kind, origem), (kind, "manifesto ausente")
+        os.rename(man + ".fora", man)
+        os.rename(os.path.join(base, "work", nomes[2]), os.path.join(base, "work", nomes[2] + ".fora"))
+        assert ww.cache_verify(kind, origem), (kind, "shard ausente")
+        os.rename(os.path.join(base, "work", nomes[2] + ".fora"), os.path.join(base, "work", nomes[2]))
+        with open(man, "w", encoding="utf-8") as f:
+            json.dump(nomes[:2], f)  # lista truncada: os dois shards citados têm o hash do report
+        assert ww.cache_verify(kind, origem), (kind, "lista truncada")
+        with open(man, "w", encoding="utf-8") as f:
+            f.write(com_manifesto)
+        assert ww.cache_verify(kind, origem) == []
+
+
+def test_hash_do_teste_sem_shards_no_report_nao_confere_nada_e_recusa(monkeypatch, tmp_path):
+    base = str(tmp_path / "run")
+    os.makedirs(os.path.join(base, "work"))  # o test.tar restaurado não trouxe stream algum
+    monkeypatch.setattr(ww, "ROOT", base)
+    origem = str(tmp_path / "r0")
+    _relatorio_de(origem, shards_sha256={"val": {}, "test": {}})
+    assert ww.cache_verify("test", origem)  # um R0 sem shards de teste listados não prova nada
+
+
 def test_hash_da_cabeca_e_do_onnx_contra_o_wwhead(monkeypatch, tmp_path):
     base = str(tmp_path / "run")
     os.makedirs(os.path.join(base, "out"))

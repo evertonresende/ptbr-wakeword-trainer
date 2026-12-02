@@ -2242,7 +2242,10 @@ def cache_verify(kind, folder):
     """Confere o que a flag restaurou contra o `report.json` da pasta de origem; devolve as diferenças.
 
     `dev` (WW_CACHE): os shards do dev e do fixture; `test` (WW_TEST_CACHE): os do teste; `head`
-    (WW_HEAD): a `head.pt` e o ONNX de out/. Sem `report.json` legível, não há como conferir.
+    (WW_HEAD): a `head.pt` e o ONNX de out/. Sem `report.json` legível, não há como conferir. Cada split
+    confere a lista inteira que o report publicou: os nomes que o manifesto de work/ cita, na ordem, e o
+    sha256 de cada shard. O teste exige a lista no report; no dev, um split que o report não lista só
+    pode estar ausente de work/.
     """
     try:
         with open(os.path.join(folder, "report.json"), encoding="utf-8") as f:
@@ -2260,10 +2263,21 @@ def cache_verify(kind, folder):
         return probs
     for split in ("val", "fixture") if kind == "dev" else ("test",):
         want = (rep.get("shards_sha256") or {}).get(split) or {}
-        for fn in stream_shard_files(split):
-            n = os.path.basename(fn)
-            if want.get(n) != sha256_file(fn):
-                probs.append(f"{n}: sha256 que o report não lista ou lista diferente")
+        if kind == "test" and not want:  # um R0 sem shards de teste listados não prova nada
+            probs.append(f"o report não lista os shards de {split}")
+            continue
+        try:
+            got = [os.path.basename(fn) for fn in stream_shard_files(split)]
+        except (OSError, ValueError):
+            got = []
+        # o conjunto inteiro: manifesto ausente, shard ausente ou lista truncada deixam shards
+        # com o hash certo, e ainda assim isso não é o stream do report
+        if got != list(want):
+            probs.append(f"{split}: o manifesto publica {got}, o report lista {list(want)}")
+            continue
+        for n in got:
+            if want[n] != sha256_file(path("work", n)):
+                probs.append(f"{n}: sha256 diferente do que o report lista")
     return probs
 
 

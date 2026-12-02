@@ -397,7 +397,7 @@ def stream_falso(split, geracao="aaaaaaaaaaaa", n=2):
 
 
 def shards_de(arq):
-    return {n: sha_de(d) for n, d in arq.items() if n.endswith(".npz")}
+    return {n: sha_de(d) for n, d in arq.items() if n.startswith("stream_") and n.endswith(".npz")}
 
 
 def relatorio(pasta, **chaves):
@@ -615,6 +615,29 @@ def test_wwcache_confere_os_shards_do_dev_e_do_fixture_antes_do_eval(tmp_path):
             else:
                 assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), split
                 assert "eval" not in etapas(base), split
+
+
+def test_cache_parcial_com_sha_valido_no_tar_para_antes_do_eval(tmp_path):
+    # O tar passa na lista e no .sha256 dele, e cada shard que sobrou tem o hash do report. O que falta
+    # é o conjunto: manifesto ausente, shard ausente e lista truncada. O report da origem lista os três.
+    for flag, split, tar in (("cache", "val", "work.tar"), ("test_cache", "test", "test.tar")):
+        completo = stream_falso(split, n=3)
+        nomes = json.loads(completo[f"stream_{split}.json"])
+        casos = {
+            "sem manifesto": {n: completo[n] for n in nomes},
+            "sem um shard": {k: v for k, v in completo.items() if k != nomes[2]},
+            "lista truncada": dict({n: completo[n] for n in nomes[:2]},
+                                   **{f"stream_{split}.json": json.dumps(nomes[:2]).encode()}),
+        }
+        for caso, arq in casos.items():
+            base, origem = str(tmp_path / f"run-{flag}-{caso}"), str(tmp_path / f"origem-{flag}-{caso}")
+            montar(base)
+            os.makedirs(origem)
+            fazer_tar(os.path.join(origem, tar), dict(arq, **{"stamp.json": b"{}"} if flag == "cache" else {}))
+            relatorio(origem, shards_sha256={split: shards_de(completo)})
+            r = rodar(base, dev_only=(flag == "cache"), **{flag: origem})
+            assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), (flag, caso)
+            assert "eval" not in etapas(base), (flag, caso)
 
 
 def test_wwhead_nao_treina_copia_a_cabeca_e_confere_o_report(tmp_path):
