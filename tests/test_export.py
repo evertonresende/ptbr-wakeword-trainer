@@ -186,6 +186,24 @@ def test_amostra_fecha_o_piso_quando_sobra_menos_de_1s(tmp_path):
     assert len(usadas) == 10
 
 
+def test_amostra_aceita_eventos_de_3_e_de_4_campos(tmp_path):
+    # O cache v1 grava (kind, a, b, ...) só com três campos; o atual grava também a voz.
+    # O `sample` do colab tem que montar o wav nos dois formatos.
+    for i, com_voz in enumerate((False, True)):
+        rng = np.random.default_rng(10 + i)
+        n = int(120 * 16000)
+        x = (rng.standard_normal(n) * 1000).astype(np.int16)
+        ev = eventos()
+        if com_voz:
+            ev = [e + ("voz_a",) for e in ev]
+        src = os.path.join(str(tmp_path), f"stream_{i}.npz")
+        np.savez(src, x=x, events=json.dumps(ev), hours=120 / 3600)
+        dst = os.path.join(str(tmp_path), f"check_{i}.wav")
+        usadas = ex.sample(dst, src=src)
+        assert len(usadas) >= 10, (com_voz, usadas)
+        assert sf.info(dst).samplerate == 16000
+
+
 def test_amostra_falha_sem_5_de_cada_tipo(tmp_path):
     rng = np.random.default_rng(1)
     n = int(60 * 16000)

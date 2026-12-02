@@ -255,6 +255,21 @@ def load_clips(fn):
     return clips, who
 
 
+def normalize_events(events, voices=None):
+    """Evento de 3 campos (cache v1) → 4 campos `(tipo, a, b, voz)`.
+
+    O cache v1 não guardava a voz; `voices`, na ordem original dos eventos, a recupera dos
+    clipes. Um evento que já traz a voz mantém a gravada.
+    """
+    if voices is not None and len(voices) != len(events):
+        raise ValueError(f"{len(events)} eventos para {len(voices)} vozes recuperadas")
+    out = []
+    for i, ev in enumerate(events):
+        voice = ev[3] if len(ev) > 3 else (voices[i] if voices is not None else None)
+        out.append((ev[0], ev[1], ev[2], voice))
+    return out
+
+
 def device():
     import torch
     return "cuda" if torch.cuda.is_available() else "cpu"
@@ -626,6 +641,16 @@ def score_stream(sc, times, events, dur_h, thr, tol=1.0, patience=1):
 THRS = [round(t, 2) for t in np.arange(0.3, 0.96, 0.05)] + [0.97, 0.98, 0.99, 0.995]
 
 
+def _stream_voices(split, small):
+    """A voz de cada evento na ordem original: refaz a permutação do `build_stream` e lê os clipes."""
+    rng = np.random.default_rng({"val": 11, "test": 13}[split])
+    rng.permutation(speech_files(split, small))
+    who = []
+    for kind in ("pos", "neg", "sent"):
+        who += load_clips(path("work", f"clips_{kind}_{split}.npz"))[1]
+    return [who[i] for i in rng.permutation(len(who))]
+
+
 def streams(small, splits=("val", "test"), with_x=False):
     out = {}
     for split in splits:
@@ -637,8 +662,11 @@ def streams(small, splits=("val", "test"), with_x=False):
             p(f"stream {split}: {len(x) / SR / 3600:.2f} h, {len(events)} falas")
             del x
         d = np.load(fn)
+        events = json.loads(str(d["events"]))
+        if any(len(e) < 4 for e in events):  # cache v1: sem voz, recupera dos clipes
+            events = normalize_events(events, _stream_voices(split, small))
         out[split] = {"x": d["x"] if with_x else None, "emb": d["emb"].astype(np.float32), "times": d["times"],
-                      "events": json.loads(str(d["events"])), "hours": float(d["hours"])}
+                      "events": events, "hours": float(d["hours"])}
     return out
 
 

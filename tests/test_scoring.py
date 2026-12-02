@@ -154,6 +154,84 @@ def test_arquivos_de_palavra_bem_formados():
         assert not [n for n in w["hard_negatives"] if palavra in n.lower().split()], f"{f}: parecida com a palavra exata"
 
 
+def _cache_v1(base):
+    """Um `work/` v1 sintético: clipes com voz e um stream com eventos de 3 campos.
+
+    Refaz a mesma ordem do `build_stream` (a permutação do rng de streams) para saber a voz
+    de cada evento, e devolve essa ordem esperada.
+    """
+    work = os.path.join(base, "work")
+    os.makedirs(work, exist_ok=True)
+    who_por_kind = {
+        "pos": ["kokoro:af_nicole", "kokoro:af_nicole", "kokoro:bm_daniel", "kokoro:bm_daniel"],
+        "neg": ["kokoro:af_nicole", "kokoro:bm_daniel", "kokoro:hf_beta"],
+        "sent": ["kokoro:hf_beta", "kokoro:hf_beta"],
+    }
+    for kind, who in who_por_kind.items():
+        n = len(who)
+        np.savez(os.path.join(work, f"clips_{kind}_val.npz"),
+                 audio=np.zeros(n * 100, np.int16), offs=np.arange(n + 1) * 100,
+                 who=np.array(who), text=np.array([f"{kind}{i}" for i in range(n)]))
+    # A ordem original: a mesma sequência de chamadas que o build_stream faz ao rng.
+    rng = np.random.default_rng(11)  # "val"
+    rng.permutation(ww.speech_files("val", False))
+    items = []
+    for kind in ("pos", "neg", "sent"):
+        who = list(np.load(os.path.join(work, f"clips_{kind}_val.npz"))["who"])
+        items += [(kind, w) for w in who]
+    items = [items[i] for i in rng.permutation(len(items))]
+    events = [(kind, 1.0 + 0.2 * i, 1.1 + 0.2 * i) for i, (kind, _) in enumerate(items)]
+    n = 2000  # 160 s de quadros: a exposição de escuta fica positiva
+    times = (np.arange(n) + 1) * ww.FRAME / ww.SR
+    emb = np.random.default_rng(0).standard_normal((n, 96)).astype(np.float16)
+    np.savez(os.path.join(work, "stream_val.npz"), x=np.zeros(10, np.int16), emb=emb,
+             times=times, events=json.dumps(events), hours=n * ww.FRAME / ww.SR / 3600)
+    return [w for _, w in items]
+
+
+def test_streams_normaliza_cache_v1(tmp_path=None):
+    # Um cache v1 grava (kind, a, b): sem voz. A retomada do treino (`curves`) e da avaliação
+    # (`streams` com x) tem que recuperar a voz dos clipes na ordem original, não quebrar.
+    import tempfile
+    base = str(tmp_path) if tmp_path else tempfile.mkdtemp()
+    raiz, fala = ww.ROOT, ww.speech_files
+    ww.ROOT = base
+    ww.speech_files = lambda role, small: ["a.wav", "b.wav", "c.wav"]
+    try:
+        esperadas = _cache_v1(base)
+        st = ww.streams(False, splits=("val",))["val"]
+        assert all(len(e) == 4 for e in st["events"]), st["events"]
+        assert [e[3] for e in st["events"]] == esperadas
+        # É esta chamada que `curves` (treino) e `cmd_eval` fazem com st["events"].
+        sc = np.zeros(len(st["times"]), np.float32)
+        r = ww.score_stream(sc, st["times"], st["events"], st["hours"], 0.5)
+        assert set(r["recall_by_voice"]) == {w for k, w in zip([e[0] for e in st["events"]], esperadas) if k == "pos"}
+        st2 = ww.streams(False, splits=("val",), with_x=True)["val"]  # o caminho da avaliação
+        assert len(st2["x"]) == 10 and [e[3] for e in st2["events"]] == esperadas
+    finally:
+        ww.ROOT, ww.speech_files = raiz, fala
+
+
+def test_diag_conta_pela_voz_gravada_e_pela_reconstruida():
+    import sys
+    argv = sys.argv
+    sys.argv = ["diag.py", "test"]
+    try:
+        import diag
+    finally:
+        sys.argv = argv
+    trig = np.array([1.5])
+    spk = [("pos", "clipe_a", 0), ("pos", "clipe_b", 1), ("neg", "clipe_a", 2)]
+    atuais = [("pos", 1.0, 2.0, "voz_x"), ("pos", 3.0, 4.0, "voz_y"), ("neg", 5.0, 6.0, "voz_x")]
+    hit, tot = diag.per_voice_hits(atuais, trig)
+    assert tot[("pos", "voz_x")] == 1 and hit[("pos", "voz_x")] == 1  # usa a voz gravada
+    assert tot[("pos", "voz_y")] == 1 and hit[("pos", "voz_y")] == 0
+    legado = ww.normalize_events([("pos", 1.0, 2.0), ("pos", 3.0, 4.0), ("neg", 5.0, 6.0)],
+                                 [w for _, w, _ in spk])
+    hit2, tot2 = diag.per_voice_hits(legado, trig)
+    assert tot2[("pos", "clipe_a")] == 1 and hit2[("pos", "clipe_a")] == 1
+
+
 if __name__ == "__main__":
     for nome, fn in list(globals().items()):
         if nome.startswith("test_"):

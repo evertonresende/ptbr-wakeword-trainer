@@ -46,7 +46,7 @@ def plan_sample(events, dur, n=SAMPLE_N, before=SAMPLE_BEFORE, after=SAMPLE_AFTE
     chosen = []
     for kind in ("pos", "neg"):
         got = 0
-        for i, (k, a, b) in enumerate(events):
+        for i, (k, a, b, _) in enumerate(events):
             if k != kind or a < before or b + after > dur:
                 continue
             w0, w1 = a - before, b + after
@@ -92,6 +92,7 @@ def build_sample(x, events):
     arredondamento. Antes do primeiro evento vão ao menos `WARM` blocos de fala livre: o
     `check` descarta esses blocos, e um evento ali dentro não contaria como disparo.
     """
+    events = ww.normalize_events(events)  # cache v1 sem voz; aqui interessa só o intervalo
     chosen, speech = plan_sample(events, len(x) / ww.SR)
     sr = ww.SR
     max_n = int(SAMPLE_MAX * sr)  # o teto é controlado em amostras, não em segundos soltos
