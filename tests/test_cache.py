@@ -11,6 +11,7 @@ import io
 import json
 import os
 import sys
+import tarfile
 import time
 import types
 
@@ -516,6 +517,74 @@ def test_porta_do_work_tar_barra_nome_de_teste_e_a_do_test_tar_barra_o_resto():
     assert ww.cache_gate("test", ["stream_test.json", "feat_pos.npy", "stamp.json"]) == ["feat_pos.npy", "stamp.json"]
 
 
+def test_predicado_de_teste_so_pega_as_formas_oficiais():
+    oficiais = ["stream_test.json", "stream_test.npz", "stream_test_aaaaaaaaaaaa_0.npz",
+                "stream_test_aaaaaaaaaaaa_0.npz.emb.npz", "stream_test.json.tmp123", "stream_test_extra_0.npz",
+                "clips_pos_test.npz", "clips_sent_test.p0of3.npz", "clips_pos_test_clone.p0of3.npz"]
+    outros = ["stream_testing.npz", "stream_test2.json", "stream_val.json", "clips_pos_testing.npz", "feat_pos.npy"]
+    assert all(ww.is_test_artifact(n) for n in oficiais)
+    assert not any(ww.is_test_artifact(n) for n in outros)
+    assert ww.cache_gate("work", outros) == []  # um nome parecido não é barrado no work.tar
+    assert ww.cache_gate("test", ["stream_test.json", "stream_testing.npz"]) == ["stream_testing.npz"]
+
+
+def test_manifesto_so_publica_shard_do_proprio_split(monkeypatch, tmp_path):
+    base = str(tmp_path)
+    os.makedirs(os.path.join(base, "work"))
+    monkeypatch.setattr(ww, "ROOT", base)
+    teste, val = ["stream_test_aaaaaaaaaaaa_0.npz"], ["stream_val_bbbbbbbbbbbb_0.npz"]
+    arq = {n: b"x" for n in teste + val + ["stream_testing.npz", "clips_pos_val.npz"]}
+    arq["stream_val.json"] = json.dumps(teste).encode()  # o manifesto do dev cita um shard do teste
+    arq["stream_test.json"] = json.dumps(val).encode()  # e o do teste cita um shard do dev
+    for n, d in arq.items():
+        with open(os.path.join(base, "work", n), "wb") as f:
+            f.write(d)
+    assert ww.cache_members("work") == ["clips_pos_val.npz", "stream_testing.npz"]
+    assert ww.cache_members("test") == []
+    assert ww.stream_shard_files("val") == [] and ww.stream_shard_files("test") == []  # nem o leitor
+    with open(os.path.join(base, "work", "stream_val.json"), "w", encoding="utf-8") as f:
+        json.dump(val, f)
+    assert ww.cache_members("work") == sorted(["clips_pos_val.npz", "stream_testing.npz", "stream_val.json"] + val)
+    # o nome numerado da rodada anterior (`stream_<split>_<i>.npz`) segue valendo
+    with open(os.path.join(base, "work", "stream_val_0.npz"), "wb") as f:
+        f.write(b"x")
+    with open(os.path.join(base, "work", "stream_val.json"), "w", encoding="utf-8") as f:
+        json.dump(["stream_val_0.npz"], f)
+    assert "stream_val_0.npz" in ww.cache_members("work") and "stream_val.json" in ww.cache_members("work")
+
+
+def _tar_de(tar, itens):
+    with tarfile.open(tar, "w") as t:
+        for nome, tipo, dados in itens:
+            info = tarfile.TarInfo(nome)
+            if tipo == "arq":
+                info.size = len(dados)
+                t.addfile(info, io.BytesIO(dados))
+            else:
+                info.type = {"link": tarfile.SYMTYPE, "hard": tarfile.LNKTYPE, "dir": tarfile.DIRTYPE}[tipo]
+                info.linkname = dados
+                t.addfile(info)
+
+
+def test_confere_o_tar_pelo_tipo_e_pelo_nome_antes_de_extrair(tmp_path):
+    tar = str(tmp_path / "t.tar")
+    _tar_de(tar, [("stamp.json", "arq", b"x"), ("clips_pos_val.npz", "arq", b"x")])
+    assert ww.cache_check("work", tar) == []
+    for ruim in (("notes.json", "link", "/etc/hostname"), ("notes.json", "hard", "stamp.json"),
+                 ("../fora.txt", "arq", b"x"), ("/abs.txt", "arq", b"x"), ("sub/a.json", "arq", b"x"),
+                 ("sub", "dir", "")):
+        _tar_de(tar, [("stamp.json", "arq", b"x"), ruim])
+        assert ww.cache_check("work", tar), ruim
+    _tar_de(tar, [("stamp.json", "arq", b"x"), ("stream_test.json", "arq", b"x")])
+    assert ww.cache_check("work", tar)  # nome de teste no work.tar
+    assert ww.cache_check("test", tar)  # e o resto no test.tar
+    _tar_de(tar, [("stream_test.json", "arq", b"x"), ("clips_pos_test.npz", "link", "x")])
+    assert ww.cache_check("test", tar)
+    with open(tar, "wb") as f:
+        f.write(b"isto nao e um tar" * 100)
+    assert ww.cache_check("work", tar)  # ilegível
+
+
 # ---------------------------------------------------------------- hashes contra o report.json da origem
 def _relatorio_de(pasta, **chaves):
     os.makedirs(pasta, exist_ok=True)
@@ -614,13 +683,20 @@ def test_subcomando_cache_imprime_os_membros_e_sai_com_1_quando_ha_diferenca(mon
     base = str(tmp_path / "run")
     _work_de_um_run_completo(monkeypatch, base)
     monkeypatch.setattr(ww, "DEV_ONLY", False)  # `main` troca a global; o monkeypatch a devolve ao fim
-    for argv, entrada, saida in (
-            (["cache", "members", "test"], "", 0),
-            (["cache", "gate", "work"], "stamp.json\nclips_pos_val.npz\n", 0),
-            (["cache", "gate", "work"], "stamp.json\nstream_test.json\n", 1),
-            (["cache", "gate", "test"], "stream_test.json\nstamp.json\n", 1),
-            (["cache", "verify", "dev", str(tmp_path / "sem-report")], "", 1)):
-        monkeypatch.setattr(sys, "stdin", io.StringIO(entrada))
+    tars = {}
+    for nome, itens in (("limpo", [("stamp.json", "arq", b"x"), ("clips_pos_val.npz", "arq", b"x")]),
+                        ("com-teste", [("stamp.json", "arq", b"x"), ("stream_test.json", "arq", b"x")]),
+                        ("so-teste", [("stream_test.json", "arq", b"x"), ("stamp.json", "arq", b"x")]),
+                        ("com-link", [("stamp.json", "arq", b"x"), ("notes.json", "link", "stamp.json")])):
+        tars[nome] = str(tmp_path / f"{nome}.tar")
+        _tar_de(tars[nome], itens)
+    for argv, saida in ((["cache", "members", "test"], 0),
+                        (["cache", "gate", "work", tars["limpo"]], 0),
+                        (["cache", "gate", "work", tars["com-teste"]], 1),
+                        (["cache", "gate", "work", tars["com-link"]], 1),
+                        (["cache", "gate", "test", tars["so-teste"]], 1),
+                        (["cache", "gate", "work", str(tmp_path / "nao-existe.tar")], 1),
+                        (["cache", "verify", "dev", str(tmp_path / "sem-report")], 1)):
         with pytest.raises(SystemExit) as e:
             ww.main(argv + ["--small", "--dev-only"])
         assert e.value.code == saida, argv

@@ -127,17 +127,16 @@ done
 cache_sha=none; test_cache_sha=none
 if [ -n "${WW_CACHE:-}" ]; then
   st cache
-  # A lista de membros vem antes: um artefato oficial de teste no work.tar para o run, nada é extraído.
-  members=$(tar -tf "$WW_CACHE/work.tar") || die "work.tar ilegível em WW_CACHE"
-  printf '%s\n' "$members" | python ww.py cache gate work "${ARGS[@]}" || die "o work.tar de WW_CACHE tem artefato oficial de teste"
+  # Os membros vêm antes, pelo tipo e pelo nome: tar ilegível, link, caminho que não é plano ou artefato
+  # oficial de teste no work.tar param o run, e nada é extraído.
+  python ww.py cache gate work "$WW_CACHE/work.tar" "${ARGS[@]}" || die "work.tar de WW_CACHE ilegível, com membro que não é arquivo plano ou com artefato oficial de teste"
   cache_sha=$(tar_sha "$WW_CACHE/work.tar") || die "work.tar de WW_CACHE sem o sha256 certo"
   mkdir -p work
   tar -xf "$WW_CACHE/work.tar" -C work || die "falha ao desempacotar o work.tar de WW_CACHE"
 fi
 if [ -n "${WW_TEST_CACHE:-}" ]; then
   st test_cache
-  members=$(tar -tf "$WW_TEST_CACHE/test.tar") || die "test.tar ilegível em WW_TEST_CACHE"
-  printf '%s\n' "$members" | python ww.py cache gate test "${ARGS[@]}" || die "o test.tar de WW_TEST_CACHE tem arquivo que não é do teste"
+  python ww.py cache gate test "$WW_TEST_CACHE/test.tar" "${ARGS[@]}" || die "test.tar de WW_TEST_CACHE ilegível, com membro que não é arquivo plano ou com arquivo que não é do teste"
   test_cache_sha=$(tar_sha "$WW_TEST_CACHE/test.tar") || die "test.tar de WW_TEST_CACHE sem o sha256 certo"
   mkdir -p work
   tar -xf "$WW_TEST_CACHE/test.tar" -C work || die "falha ao desempacotar o test.tar de WW_TEST_CACHE"

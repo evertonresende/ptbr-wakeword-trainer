@@ -1276,12 +1276,25 @@ def stream_shard_files(split):
     meio da publicação não tem manifesto e, por isso, não é lido como cache.
     """
     names = _manifest_names(split)
+    if not manifest_names_ok(split, names):
+        return []
     paths = [path("work", n) for n in names]
-    return paths if names and all(os.path.exists(p) for p in paths) else []
+    return paths if all(os.path.exists(p) for p in paths) else []
 
 
 def stream_manifest_path(split):
     return path("work", f"stream_{split}.json")
+
+
+def manifest_names_ok(split, names):
+    """O manifesto de `split` só vale se cita shards do próprio split: `stream_<split>_<geração>_<i>.npz`,
+    ou `stream_<split>_<i>.npz`, o nome numerado da rodada anterior.
+
+    Um nome de outro split (um manifesto do dev que aponta para um shard do teste), com caminho ou fora
+    dessas formas não publica nada, nem para o leitor nem para o pack.
+    """
+    rx = re.compile(rf"^stream_{re.escape(split)}_(?:[0-9a-f]+_)?\d+\.npz$")
+    return isinstance(names, list) and bool(names) and all(isinstance(n, str) and rx.match(n) for n in names)
 
 
 def _manifest_names(split):
@@ -2002,7 +2015,8 @@ def cmd_real(folder):
 
 # ---------------------------------------------------------------- proveniência dos arquivos de work/
 PROV_FILE = "provenance.json"
-_TEST_ARTIFACT = re.compile(r"^(clips_[a-z]+_test|stream_test)")
+# as formas oficiais do teste: o fim do nome vem depois de `.` ou `_`, e `stream_testing.npz` fica de fora
+_TEST_ARTIFACT = re.compile(r"^(clips_[a-z]+_test|stream_test)[._]")
 _CLIPS = re.compile(r"^clips_(pos|neg|sent)_(train|val)(\.p\d+of\d+)?\.npz$")
 _DEV_STREAM = re.compile(r"^stream_(val|fixture)(\.json|_[0-9a-f]+_\d+\.npz)$")
 _DEV_EXTRA = re.compile(r"^stream_(val|fixture)_extra_\d+\.npz$")
@@ -2183,14 +2197,14 @@ def cmd_drop(small):
 # ---------------------------------------------------------------- o que cada tar leva e o que se confere
 _STREAM_BASE = re.compile(r"^stream_([a-z]+)[._]")
 _STREAM_EXTRA = re.compile(r"^stream_[a-z]+_extra_\d+\.npz$")
-_SHARD_NAME = re.compile(r"^stream_[A-Za-z0-9_]+\.npz$")
 
 
 def _published_names(split, present):
     """Os shards que o manifesto do split cita, se ele publica: legível, com nomes de shard e todos presentes.
 
     É a regra de `stream_shard_files`, sobre a lista de nomes. Qualquer outra coisa (manifesto
-    ausente, ilegível, vazio, com caminho ou citando arquivo que falta) não publica nada.
+    ausente, ilegível, vazio, com caminho, citando shard de outro split ou arquivo que falta) não
+    publica nada.
     """
     man = f"stream_{split}.json"
     if man not in present:
@@ -2200,8 +2214,7 @@ def _published_names(split, present):
             names = json.load(f)
     except (OSError, ValueError):
         return None
-    if (not isinstance(names, list) or not names
-            or not all(isinstance(n, str) and _SHARD_NAME.match(n) and n in present for n in names)):
+    if not manifest_names_ok(split, names) or not all(n in present for n in names):
         return None
     return names
 
@@ -2231,6 +2244,20 @@ def cache_members(kind):
         if group and (kind == "test") == is_test_artifact(group[0]):
             out += group
     return sorted(out)
+
+
+def cache_check(kind, tar):
+    """Os motivos para não extrair o tar de `kind`: ilegível, membro que não é arquivo regular de nome plano,
+    ou nome que não é do tar (`cache_gate`). Lê só o cabeçalho de cada membro, antes de extrair qualquer um."""
+    try:
+        with tarfile.open(tar) as t:
+            infos = t.getmembers()
+    except (OSError, tarfile.TarError) as e:
+        return [f"{os.path.basename(tar)} ilegível: {e}"]
+    bad = [f"{m.name}: não é arquivo regular" for m in infos if not m.isreg()]
+    bad += [f"{m.name}: o nome não é plano" for m in infos
+            if m.isreg() and (m.name in ("", ".", "..") or m.name != os.path.basename(m.name))]
+    return bad + cache_gate(kind, [m.name for m in infos])
 
 
 def cache_gate(kind, members):
@@ -2282,7 +2309,7 @@ def cache_verify(kind, folder):
 
 
 def cmd_cache(sub, rest):
-    """`ww.py cache members <work|test>`, `name`, `gate <work|test>` (nomes em stdin) e `verify <dev|test|head> <pasta>`.
+    """`ww.py cache members <work|test>`, `name`, `gate <work|test> <tar>` e `verify <dev|test|head> <pasta>`.
 
     Quem restaura e empacota (run_all.sh) usa o tar e o sha256sum; estas decisões leem JSON.
     Sai com 1 quando há o que apontar.
@@ -2296,7 +2323,7 @@ def cmd_cache(sub, rest):
         print(NAME)
         return 0
     if sub == "gate":
-        bad = cache_gate(rest[0], [l.strip() for l in sys.stdin if l.strip()])
+        bad = cache_check(rest[0], rest[1])
     elif sub == "verify":
         bad = cache_verify(rest[0], rest[1])
     else:

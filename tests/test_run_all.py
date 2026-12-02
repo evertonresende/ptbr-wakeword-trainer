@@ -371,11 +371,21 @@ def sha_de(dados):
 
 def fazer_tar(tar, arquivos):
     """Um tar de nomes soltos (como o script empacota) e o .sha256 ao lado dele; devolve o sha256."""
+    return fazer_tar_com(tar, [(nome, "arq", dados) for nome, dados in arquivos.items()])
+
+
+def fazer_tar_com(tar, itens):
+    """Como `fazer_tar`, mas cada item é `(nome, tipo, dados)`: `arq` (bytes), `link` ou `hard` (o alvo), `dir`."""
     with tarfile.open(tar, "w") as t:
-        for nome, dados in arquivos.items():
+        for nome, tipo, dados in itens:
             info = tarfile.TarInfo(nome)
-            info.size = len(dados)
-            t.addfile(info, io.BytesIO(dados))
+            if tipo == "arq":
+                info.size = len(dados)
+                t.addfile(info, io.BytesIO(dados))
+                continue
+            info.type = {"link": tarfile.SYMTYPE, "hard": tarfile.LNKTYPE, "dir": tarfile.DIRTYPE}[tipo]
+            info.linkname = dados if tipo != "dir" else ""
+            t.addfile(info)
     with open(tar, "rb") as f:
         sha = sha_de(f.read())
     with open(tar + ".sha256", "w", encoding="utf-8") as f:
@@ -499,6 +509,42 @@ def test_work_tar_com_nome_de_teste_para_antes_de_extrair_em_todos_os_modos(tmp_
         assert "data" not in etapas(base), (small, dev)  # nada rodou depois da recusa
         assert lista(os.path.join(base, "work")) == [], (small, dev)  # nada foi extraído
         assert not [n for n in lista(destino) if "test" in n or n.endswith(".tar")], (small, dev)
+
+
+def test_tar_com_link_ou_caminho_que_nao_e_plano_para_antes_de_extrair(tmp_path):
+    # Um membro regular de nome comum vem antes: se algo for extraído antes da recusa, work/ não fica vazio.
+    for flag, tar, bom in (("cache", "work.tar", "stamp.json"), ("test_cache", "test.tar", "clips_pos_test.npz")):
+        alvo = "stream_test.json" if flag == "test_cache" else "notes.json"
+        casos = {
+            "link simbólico": [(alvo, "link", "/etc/hostname")],
+            "link duro": [(alvo, "hard", bom)],
+            "caminho com ..": [("../fora.txt", "arq", b"x")],
+            "subpasta": [("sub/" + bom, "arq", b"x")],
+            "pasta": [("sub", "dir", "")],
+        }
+        for caso, ruim in casos.items():
+            base, origem = str(tmp_path / f"run-{flag}-{caso}"), str(tmp_path / f"origem-{flag}-{caso}")
+            montar(base)
+            os.makedirs(origem)
+            fazer_tar_com(os.path.join(origem, tar), [(bom, "arq", b"ok")] + ruim)
+            r = rodar(base, **{flag: origem})
+            assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), (flag, caso)
+            assert "data" not in etapas(base), (flag, caso)
+            assert lista(os.path.join(base, "work")) == [], (flag, caso)  # nada foi extraído
+            assert not os.path.lexists(os.path.join(base, "fora.txt")), (flag, caso)
+
+
+def test_manifesto_do_dev_que_cita_shard_de_teste_nao_poe_o_teste_no_work_tar(tmp_path):
+    base, destino = str(tmp_path / "run"), str(tmp_path / "save")
+    montar(base)
+    teste = stream_falso("test")
+    arq = dict(teste, **{"clips_pos_val.npz": b"v",
+                         "stream_val.json": json.dumps(sorted(n for n in teste if n.endswith(".npz"))).encode()})
+    escrever_work(base, arq)
+    r = rodar(base, save=destino)
+    assert r.returncode == 0, r.stderr
+    assert membros(os.path.join(destino, "work.tar")) == ["clips_pos_val.npz"]  # o manifesto do dev não publica nada
+    assert membros(os.path.join(destino, "test.tar")) == sorted(teste)
 
 
 def test_wwtestcache_com_small_ou_dev_only_falha_antes_de_desempacotar(tmp_path):
