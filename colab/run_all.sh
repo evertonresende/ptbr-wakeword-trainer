@@ -141,7 +141,8 @@ for dist in ("torch", "onnxruntime", "openwakeword", "kokoro", "piper-tts"):
     except Exception:
         print(f"{dist}: none")
 PY
-# Caches (T22). As duas recusas vêm antes de desempacotar qualquer coisa.
+# Caches (T22). Nada é extraído antes de as duas recusas terem passado: cada tar é conferido (membros, sha256)
+# e só então os dois entram em work/, um depois do outro. Um tar bom ao lado de um ruim não deixa nada em work/.
 if [ -n "${WW_TEST_CACHE:-}" ] && { [ "$small" = 1 ] || [ "$dev" = 1 ]; }; then
   die "WW_TEST_CACHE não vale com WW_SMALL nem com WW_DEV_ONLY: o teste oficial não entra aqui"
 fi
@@ -152,13 +153,17 @@ if [ -n "${WW_CACHE:-}" ]; then
   # oficial de teste no work.tar param o run, e nada é extraído.
   python ww.py cache gate work "$WW_CACHE/work.tar" "${ARGS[@]}" || die "work.tar de WW_CACHE ilegível, com membro que não é arquivo plano ou com artefato oficial de teste"
   cache_sha=$(tar_sha "$WW_CACHE/work.tar") || die "work.tar de WW_CACHE sem o sha256 certo"
-  mkdir -p work
-  tar -xf "$WW_CACHE/work.tar" -C work || die "falha ao desempacotar o work.tar de WW_CACHE"
 fi
 if [ -n "${WW_TEST_CACHE:-}" ]; then
   st test_cache
   python ww.py cache gate test "$WW_TEST_CACHE/test.tar" "${ARGS[@]}" || die "test.tar de WW_TEST_CACHE ilegível, com membro que não é arquivo plano ou com arquivo que não é do teste"
   test_cache_sha=$(tar_sha "$WW_TEST_CACHE/test.tar") || die "test.tar de WW_TEST_CACHE sem o sha256 certo"
+fi
+if [ -n "${WW_CACHE:-}" ]; then
+  mkdir -p work
+  tar -xf "$WW_CACHE/work.tar" -C work || die "falha ao desempacotar o work.tar de WW_CACHE"
+fi
+if [ -n "${WW_TEST_CACHE:-}" ]; then
   mkdir -p work
   tar -xf "$WW_TEST_CACHE/test.tar" -C work || die "falha ao desempacotar o test.tar de WW_TEST_CACHE"
 fi

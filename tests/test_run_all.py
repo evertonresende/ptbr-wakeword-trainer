@@ -667,6 +667,63 @@ def test_tar_com_link_ou_caminho_que_nao_e_plano_para_antes_de_extrair(tmp_path)
             assert not os.path.lexists(os.path.join(base, "fora.txt")), (flag, caso)
 
 
+def arvore(pasta):
+    """`{caminho relativo: bytes}` de tudo o que está sob a pasta (vazio se ela não existe)."""
+    out = {}
+    for raiz, _, nomes in os.walk(pasta):
+        for n in nomes:
+            caminho = os.path.join(raiz, n)
+            with open(caminho, "rb") as f:
+                out[os.path.relpath(caminho, pasta)] = f.read()
+    return out
+
+
+def test_um_tar_recusado_ao_lado_de_um_bom_nao_deixa_nada_em_work(tmp_path):
+    # O work.tar é bom; o test.tar não é. Nada do work.tar pode ficar em work/: os dois são conferidos antes
+    # de o work.tar ser extraído. O work/ que já existia fica byte a byte como estava.
+    dev, teste = stream_falso("val"), stream_falso("test")
+    bom_dev = dict(dev, **{"stamp.json": b'{"word": "x"}', "clips_pos_val.npz": b"c"})
+    bom_teste = dict(teste, **{"clips_pos_test.npz": b"t"})
+
+    def r0_de(pasta, tipo):
+        os.makedirs(pasta)
+        tar = os.path.join(pasta, "test.tar")
+        relatorio(pasta, shards_sha256={"test": shards_de(teste)})
+        if tipo == "link":
+            fazer_tar_com(tar, [("clips_pos_test.npz", "arq", b"t"), ("stream_test.json", "link", "/etc/hostname")])
+        elif tipo == "sha256 errado":
+            fazer_tar(tar, bom_teste)
+            with open(tar + ".sha256", "w", encoding="utf-8") as f:
+                f.write("0" * 64 + "  test.tar\n")
+        elif tipo == "ilegível":
+            with open(tar, "wb") as f:
+                f.write(b"isto nao e um tar" * 100)
+            with open(tar + ".sha256", "w", encoding="utf-8") as f:
+                f.write(sha_de(b"isto nao e um tar" * 100) + "  test.tar\n")
+        elif tipo == "bom":
+            fazer_tar(tar, bom_teste)
+        # "ausente": a pasta não tem test.tar
+
+    for tipo in ("link", "sha256 errado", "ilegível", "ausente", "bom"):
+        base, origem, r0 = (str(tmp_path / f"{n}-{tipo}") for n in ("run", "origem", "r0"))
+        montar(base)
+        escrever_work(base, {"keep.bin": b"antes"})
+        os.makedirs(origem)
+        fazer_tar(os.path.join(origem, "work.tar"), bom_dev)
+        relatorio(origem, shards_sha256={"val": shards_de(dev)})
+        r0_de(r0, tipo)
+        antes = arvore(os.path.join(base, "work"))
+        r = rodar(base, cache=origem, test_cache=r0)
+        if tipo == "bom":  # o controle: os dois tars bons entram, e o que já estava em work/ fica
+            assert r.returncode == 0, r.stderr
+            assert set(bom_dev) | set(bom_teste) | {"keep.bin"} <= set(arvore(os.path.join(base, "work")))
+            continue
+        assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), tipo
+        assert "data" not in etapas(base), tipo
+        assert arvore(os.path.join(base, "work")) == antes, tipo
+        assert not os.path.exists(os.path.join(base, "work", "stamp.json")), tipo
+
+
 def test_manifesto_do_dev_que_cita_shard_de_teste_nao_poe_o_teste_no_work_tar(tmp_path):
     base, destino = str(tmp_path / "run"), str(tmp_path / "save")
     montar(base)
