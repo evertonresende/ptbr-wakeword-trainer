@@ -261,19 +261,14 @@ def load_clips(fn):
     return clips, who
 
 
-def normalize_events(events, voices=None):
+def normalize_events(events):
     """Evento de 3 campos (cache v1) → 4 campos `(tipo, a, b, voz)`.
 
-    O cache v1 não guardava a voz; `voices`, na ordem original dos eventos, a recupera dos
-    clipes. Um evento que já traz a voz mantém a gravada.
+    O cache v1 não guardava a voz, e a ordem dos eventos não é confirmável depois do fato:
+    depende da lista de fundo e dos clipes do momento. O evento legado fica com `None`, o
+    placar por voz sai indisponível, e um evento que já traz a voz mantém a gravada.
     """
-    if voices is not None and len(voices) != len(events):
-        raise ValueError(f"{len(events)} eventos para {len(voices)} vozes recuperadas")
-    out = []
-    for i, ev in enumerate(events):
-        voice = ev[3] if len(ev) > 3 else (voices[i] if voices is not None else None)
-        out.append((ev[0], ev[1], ev[2], voice))
-    return out
+    return [tuple(ev) if len(ev) > 3 else (ev[0], ev[1], ev[2], None) for ev in events]
 
 
 def device():
@@ -616,15 +611,19 @@ def score_stream(sc, times, events, dur_h, thr, tol=1.0, patience=1):
     hit = {"pos": 0, "neg": 0, "sent": 0}
     tot = {"pos": 0, "neg": 0, "sent": 0}
     by_voice = {}
+    sem_voz = 0  # positivos de voz não confirmada: o recorte por voz não sai do agregado
     fa_sent = 0  # disparos dentro de frases comuns: todos são alarme falso
     for kind, a, b, voice in events:
         tot[kind] += 1
         m = (trig >= a) & (trig <= b + tol)
         if kind == "pos":
-            v = by_voice.setdefault(voice, {"n": 0, "hits": 0})
-            v["n"] += 1
-            if m.any():
-                v["hits"] += 1
+            if voice is None:
+                sem_voz += 1
+            else:
+                v = by_voice.setdefault(voice, {"n": 0, "hits": 0})
+                v["n"] += 1
+                if m.any():
+                    v["hits"] += 1
         if m.any():
             hit[kind] += 1
         if kind == "sent":
@@ -639,8 +638,15 @@ def score_stream(sc, times, events, dur_h, thr, tol=1.0, patience=1):
     for voice, v in by_voice.items():
         lo, hi = wilson(v["hits"], v["n"])
         per_voice[voice] = {"n": v["n"], "hits": v["hits"], "recall": v["hits"] / v["n"], "lo": lo, "hi": hi}
+    indisponivel = None
+    if sem_voz:
+        # Um cache v1 não guarda a voz, e a ordem dos eventos não tem como ser confirmada: um
+        # mapa parcial atribuiria à voz errada. O agregado continua; o recorte por voz, não.
+        indisponivel = f"voz não confirmada em {sem_voz} de {tot['pos']} positivos (cache v1)"
+        per_voice = None
     return {"thr": thr, "patience": patience, "recall": hit["pos"] / max(tot["pos"], 1),
             "recall_lo": rec_lo, "recall_hi": rec_hi, "recall_by_voice": per_voice,
+            "recall_by_voice_unavailable": indisponivel,
             "worst_voice": min(per_voice, key=lambda v: per_voice[v]["recall"]) if per_voice else None,
             "fa_per_h": (fa + fa_sent) / listen_h, "fa_per_h_lo": fa_lo, "fa_per_h_hi": fa_hi,
             "listen_h": listen_h,
@@ -649,16 +655,6 @@ def score_stream(sc, times, events, dur_h, thr, tol=1.0, patience=1):
 
 
 THRS = [round(t, 2) for t in np.arange(0.3, 0.96, 0.05)] + [0.97, 0.98, 0.99, 0.995]
-
-
-def _stream_voices(split, small):
-    """A voz de cada evento na ordem original: refaz a permutação do `build_stream` e lê os clipes."""
-    rng = np.random.default_rng({"val": 11, "test": 13}[split])
-    rng.permutation(speech_files(split, small))
-    who = []
-    for kind in ("pos", "neg", "sent"):
-        who += load_clips(path("work", f"clips_{kind}_{split}.npz"))[1]
-    return [who[i] for i in rng.permutation(len(who))]
 
 
 def streams(small, splits=("val", "test"), with_x=False):
@@ -672,9 +668,10 @@ def streams(small, splits=("val", "test"), with_x=False):
             p(f"stream {split}: {len(x) / SR / 3600:.2f} h, {len(events)} falas")
             del x
         d = np.load(fn)
-        events = json.loads(str(d["events"]))
-        if any(len(e) < 4 for e in events):  # cache v1: sem voz, recupera dos clipes
-            events = normalize_events(events, _stream_voices(split, small))
+        # cache v1: sem voz. A ordem dos eventos não é confirmável (depende da lista de fundo e
+        # dos clipes do momento), então o evento legado fica sem voz e o placar por voz,
+        # indisponível; o agregado sai como na base.
+        events = normalize_events(json.loads(str(d["events"])))
         out[split] = {"x": d["x"] if with_x else None, "emb": d["emb"].astype(np.float32), "times": d["times"],
                       "events": events, "hours": float(d["hours"])}
     return out

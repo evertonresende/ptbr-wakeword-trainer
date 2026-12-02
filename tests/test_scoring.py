@@ -3,6 +3,7 @@ import json
 import glob
 import os
 import sys
+import tempfile
 
 import numpy as np
 
@@ -157,11 +158,12 @@ def test_arquivos_de_palavra_bem_formados():
         assert not [n for n in w["hard_negatives"] if palavra in n.lower().split()], f"{f}: parecida com a palavra exata"
 
 
-def _cache_v1(base):
-    """Um `work/` v1 sintético: clipes com voz e um stream com eventos de 3 campos.
+def _cache(base, com_voz=False, com_clipes=True, fundo=("a.wav", "b.wav", "c.wav")):
+    """Um `work/` sintético do split `val`: o stream e, se pedido, os clipes.
 
-    Refaz a mesma ordem do `build_stream` (a permutação do rng de streams) para saber a voz
-    de cada evento, e devolve essa ordem esperada.
+    Os eventos saem na ordem que o `build_stream` dá para a lista de fundo `fundo` (a que a
+    retomada antiga tentava refazer): `com_voz` grava o formato v2, com a voz de cada um, e
+    sem ele o v1, sem voz. Devolve `(tipo, voz, índice no arquivo, início)` por evento.
     """
     work = os.path.join(base, "work")
     os.makedirs(work, exist_ok=True)
@@ -170,53 +172,109 @@ def _cache_v1(base):
         "neg": ["kokoro:af_nicole", "kokoro:bm_daniel", "kokoro:hf_beta"],
         "sent": ["kokoro:hf_beta", "kokoro:hf_beta"],
     }
-    for kind, who in who_por_kind.items():
-        n = len(who)
-        np.savez(os.path.join(work, f"clips_{kind}_val.npz"),
-                 audio=np.zeros(n * 100, np.int16), offs=np.arange(n + 1) * 100,
-                 who=np.array(who), text=np.array([f"{kind}{i}" for i in range(n)]))
+    if com_clipes:
+        for kind, who in who_por_kind.items():
+            n = len(who)
+            np.savez(os.path.join(work, f"clips_{kind}_val.npz"),
+                     audio=np.zeros(n * 100, np.int16), offs=np.arange(n + 1) * 100,
+                     who=np.array(who), text=np.array([f"{kind}{i}" for i in range(n)]))
     # A ordem original: a mesma sequência de chamadas que o build_stream faz ao rng.
     rng = np.random.default_rng(11)  # "val"
-    rng.permutation(ww.speech_files("val", False))
-    items = []
-    for kind in ("pos", "neg", "sent"):
-        who = list(np.load(os.path.join(work, f"clips_{kind}_val.npz"))["who"])
-        items += [(kind, w) for w in who]
+    rng.permutation(list(fundo))
+    items = [(kind, w, j) for kind in ("pos", "neg", "sent")
+             for j, w in enumerate(who_por_kind[kind])]
     items = [items[i] for i in rng.permutation(len(items))]
-    events = [(kind, 1.0 + 0.2 * i, 1.1 + 0.2 * i) for i, (kind, _) in enumerate(items)]
-    n = 2000  # 160 s de quadros: a exposição de escuta fica positiva
+    events = [(kind, 10.0 + 4.0 * i, 11.0 + 4.0 * i) + ((w,) if com_voz else ())
+              for i, (kind, w, _) in enumerate(items)]
+    n = 2000  # 200 s de quadros: a exposição de escuta fica positiva depois das janelas
     times = (np.arange(n) + 1) * ww.FRAME / ww.SR
     emb = np.random.default_rng(0).standard_normal((n, 96)).astype(np.float16)
     np.savez(os.path.join(work, "stream_val.npz"), x=np.zeros(10, np.int16), emb=emb,
              times=times, events=json.dumps(events), hours=n * ww.FRAME / ww.SR / 3600)
-    return [w for _, w in items]
+    return [(kind, w, j, 10.0 + 4.0 * i) for i, (kind, w, j) in enumerate(items)]
 
 
-def test_streams_normaliza_cache_v1(tmp_path=None):
-    # Um cache v1 grava (kind, a, b): sem voz. A retomada do treino (`curves`) e da avaliação
-    # (`streams` com x) tem que recuperar a voz dos clipes na ordem original, não quebrar.
-    import tempfile
+def test_streams_cache_v1_sem_os_clipes_mantem_o_placar_e_sem_voz(tmp_path=None):
+    # Antes, sem os clipes a retomada levantava FileNotFoundError; com uma lista de fundo
+    # diferente, atribuía a voz errada. A voz de um evento legado não tem como ser
+    # confirmada, então o recorte por voz fica indisponível e o placar agregado continua
+    # igual ao da base (fcdd511), que pontuava esse cache sem olhar a voz.
     base = str(tmp_path) if tmp_path else tempfile.mkdtemp()
     raiz, fala = ww.ROOT, ww.speech_files
     ww.ROOT = base
     ww.speech_files = lambda role, small: ["a.wav", "b.wav", "c.wav"]
     try:
-        esperadas = _cache_v1(base)
+        _cache(base, com_clipes=False)
         st = ww.streams(False, splits=("val",))["val"]
-        assert all(len(e) == 4 for e in st["events"]), st["events"]
-        assert [e[3] for e in st["events"]] == esperadas
+        assert [len(e) for e in st["events"]] == [4] * 9 and all(e[3] is None for e in st["events"])
         # É esta chamada que `curves` (treino) e `cmd_eval` fazem com st["events"].
-        sc = np.zeros(len(st["times"]), np.float32)
-        r = ww.score_stream(sc, st["times"], st["events"], st["hours"], 0.5)
-        assert set(r["recall_by_voice"]) == {w for k, w in zip([e[0] for e in st["events"]], esperadas) if k == "pos"}
+        r = ww.score_stream(np.zeros(len(st["times"]), np.float32), st["times"], st["events"], st["hours"], 0.5)
+        assert (r["n_pos"], r["n_hard_neg"], r["n_sent"]) == (4, 3, 2)
+        assert r["recall_by_voice"] is None and r["worst_voice"] is None
+        assert "não confirmada" in r["recall_by_voice_unavailable"]
         st2 = ww.streams(False, splits=("val",), with_x=True)["val"]  # o caminho da avaliação
-        assert len(st2["x"]) == 10 and [e[3] for e in st2["events"]] == esperadas
+        assert len(st2["x"]) == 10 and all(e[3] is None for e in st2["events"])
+        # O placar desta série é o que a base calculava: nenhuma coluna mudou.
+        n = int(3600 / DT)
+        sc = np.zeros(n, np.float32)
+        t = (np.arange(n) + 1) * DT
+        eventos = [("pos", 100.0, 101.0, None), ("pos", 200.0, 201.0, None),
+                   ("neg", 300.0, 301.0, None), ("sent", 400.0, 403.0, None)]
+        for seg in (100.5, 300.5, 1000.0, 2000.0):
+            sc[int(seg / DT)] = 1
+        r = ww.score_stream(sc, t, eventos, 1.0, 0.5)
+        assert r["recall"] == 0.5 and r["hard_neg_fired"] == 1.0
+        assert r["fa_real_speech"] == 2 and r["fa_tts_sentences"] == 0
+        assert np.isclose(r["listen_h"], 1 - 3 * 2 / 3600)
+        assert np.isclose(r["fa_per_h"], 2 / r["listen_h"])
+        assert r["recall_by_voice"] is None
     finally:
         ww.ROOT, ww.speech_files = raiz, fala
 
 
-def test_diag_conta_pela_voz_gravada_e_pela_reconstruida():
-    import sys
+def test_streams_cache_v1_com_os_clipes_de_outra_lista_nao_da_voz_errada(tmp_path=None):
+    # Os clipes originais estão no disco, mas a lista de fundo mudou: a retomada antiga
+    # refazia a ordem com a lista do momento e chutava a voz (11 de 12 eventos errados).
+    # O evento legado não ganha voz nenhuma.
+    base = str(tmp_path) if tmp_path else tempfile.mkdtemp()
+    raiz, fala = ww.ROOT, ww.speech_files
+    outra = ["d.wav", "e.wav", "f.wav", "g.wav", "h.wav"]
+    ww.ROOT = base
+    ww.speech_files = lambda role, small: outra
+    try:
+        items = _cache(base, com_clipes=True, fundo=("a.wav", "b.wav", "c.wav"))
+        esperadas = [w for _, w, _, _ in items]
+        # A retomada antiga, chamada agora, daria outra ordem: qualquer voz sairia errada.
+        rng = np.random.default_rng(11)
+        rng.permutation(outra)
+        who = [w for kind in ("pos", "neg", "sent") for w in np.load(os.path.join(base, "work", f"clips_{kind}_val.npz"))["who"]]
+        assert [who[i] for i in rng.permutation(len(who))] != esperadas
+        st = ww.streams(False, splits=("val",))["val"]
+        assert all(e[3] is None for e in st["events"])
+        r = ww.score_stream(np.zeros(len(st["times"]), np.float32), st["times"], st["events"], st["hours"], 0.5)
+        assert r["recall_by_voice"] is None and r["worst_voice"] is None
+    finally:
+        ww.ROOT, ww.speech_files = raiz, fala
+
+
+def test_streams_cache_v2_mantem_a_voz_de_cada_evento(tmp_path=None):
+    # O cache atual grava a voz: a retomada a mantém, sem passar pelo disco dos clipes.
+    base = str(tmp_path) if tmp_path else tempfile.mkdtemp()
+    raiz, fala = ww.ROOT, ww.speech_files
+    ww.ROOT = base
+    ww.speech_files = lambda role, small: ["a.wav", "b.wav", "c.wav"]
+    try:
+        items = _cache(base, com_voz=True, com_clipes=False)
+        st = ww.streams(False, splits=("val",))["val"]
+        assert [e[3] for e in st["events"]] == [w for _, w, _, _ in items]
+        r = ww.score_stream(np.zeros(len(st["times"]), np.float32), st["times"], st["events"], st["hours"], 0.5)
+        assert set(r["recall_by_voice"]) == {w for (kind, w, _, _) in items if kind == "pos"}
+        assert r["recall_by_voice_unavailable"] is None
+    finally:
+        ww.ROOT, ww.speech_files = raiz, fala
+
+
+def test_diag_conta_pela_voz_gravada():
     argv = sys.argv
     sys.argv = ["diag.py", "test"]
     try:
@@ -224,15 +282,10 @@ def test_diag_conta_pela_voz_gravada_e_pela_reconstruida():
     finally:
         sys.argv = argv
     trig = np.array([1.5])
-    spk = [("pos", "clipe_a", 0), ("pos", "clipe_b", 1), ("neg", "clipe_a", 2)]
     atuais = [("pos", 1.0, 2.0, "voz_x"), ("pos", 3.0, 4.0, "voz_y"), ("neg", 5.0, 6.0, "voz_x")]
     hit, tot = diag.per_voice_hits(atuais, trig)
-    assert tot[("pos", "voz_x")] == 1 and hit[("pos", "voz_x")] == 1  # usa a voz gravada
+    assert tot[("pos", "voz_x")] == 1 and hit[("pos", "voz_x")] == 1
     assert tot[("pos", "voz_y")] == 1 and hit[("pos", "voz_y")] == 0
-    legado = ww.normalize_events([("pos", 1.0, 2.0), ("pos", 3.0, 4.0), ("neg", 5.0, 6.0)],
-                                 [w for _, w, _ in spk])
-    hit2, tot2 = diag.per_voice_hits(legado, trig)
-    assert tot2[("pos", "clipe_a")] == 1 and hit2[("pos", "clipe_a")] == 1
 
 
 def test_fa_ci_recusa_exposicao_zero_ou_negativa():
