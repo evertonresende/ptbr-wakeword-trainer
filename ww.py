@@ -1258,9 +1258,9 @@ def _shard_header(fn, key="x"):
 def _shard_read(path_, key, a, b):
     """Lê [a, b) amostras do membro `key` de um `.npz`, sem materializar o membro inteiro.
 
-    `np.load(..., mmap_mode="r")` não ajuda: o áudio de um `.npz` (mesmo `savez` sem
-    compressão) vem como `ndarray` materializado, porque o membro é um zip deflate. Aqui o
-    zip é aberto e só a fatia pedida é descomprimida.
+    `np.load(..., mmap_mode="r")` não ajuda: o áudio de um `.npz` vem como `ndarray`
+    materializado. Aqui o zip é aberto e só a fatia pedida é lida; o `savez` guarda o membro
+    sem compressão, então a fatia é um deslocamento no arquivo, sem ler o prefixo.
     """
     import zipfile
     with zipfile.ZipFile(path_) as z, z.open(f"{key}.npy") as f:
@@ -1618,7 +1618,7 @@ def load_stream(split, with_x=False):
                 "events": normalize_events(json.loads(str(d["events"]))),
                 "texts": json.loads(str(d["texts"])) if "texts" in d.files else None,
                 "sources": None, "hours": float(d["hours"]), "shards": []}
-    emb, times, events, texts, sources, total = [], [], [], [], [], 0
+    emb, times, events, texts, sources = [], [], [], [], []
     for fn in paths:
         with np.load(fn) as d:
             emb.append(d["emb"].astype(np.float32))
@@ -1626,12 +1626,11 @@ def load_stream(split, with_x=False):
             events += json.loads(str(d["events"]))
             texts += json.loads(str(d["texts"]))
             sources += [(a, b, n) for a, b, n in json.loads(str(d["sources"]))]
-            total += int(d["x"].shape[0])
-    # O áudio não é carregado: `x` fica como os shards e as passadas leem intervalos sob demanda.
-    x = None
-    if with_x:
-        x = _LazyShards(load_audio_shards(paths))
-    return {"x": x,
+    # O áudio não é carregado: o tamanho vem do cabeçalho do `.npy` e as passadas leem
+    # intervalos sob demanda.
+    shards = load_audio_shards(paths)
+    total = sum(int(s["n"]) for s in shards)
+    return {"x": _LazyShards(shards) if with_x else None,
             "emb": np.concatenate(emb), "times": np.concatenate(times),
             "events": normalize_events(events), "texts": texts, "sources": sources,
             "hours": total / SR / 3600, "shards": paths}

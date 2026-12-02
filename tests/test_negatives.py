@@ -633,6 +633,75 @@ def test_leitor_nao_materializa_os_shards_todos(tmp_path):
     assert sum(d for _, d in lidos) == 1000  # só o intervalo, não os 200.000
 
 
+def test_leitor_de_shard_nao_le_o_membro_inteiro_do_arquivo(monkeypatch, tmp_path):
+    # Contar o `b - a` pedido a `_shard_read` não vê um leitor que lê o membro inteiro e corta
+    # depois. Aqui conta o que sai do arquivo, num shard sem compressão como o de produção.
+    import io
+    import zipfile
+    base = str(tmp_path)
+    x = np.arange(500000, dtype=np.int16)  # 1 MB de áudio
+    shards = ww.load_audio_shards(_npz_shards(base, x, len(x)))
+    lidos = []
+
+    class Conta:
+        def __init__(self, f):
+            self.f = f
+
+        def read(self, *a):
+            b = self.f.read(*a)
+            lidos.append(len(b))
+            return b
+
+        def __getattr__(self, nome):
+            return getattr(self.f, nome)
+
+        def __enter__(self):
+            self.f.__enter__()
+            return self
+
+        def __exit__(self, *a):
+            return self.f.__exit__(*a)
+
+    abrir = io.open
+    with monkeypatch.context() as m:
+        m.setattr(zipfile.io, "open", lambda *a, **k: Conta(abrir(*a, **k)))
+        got = ww.read_span(shards, 5000, 5200)
+    assert np.array_equal(got, x[5000:5200])
+    assert sum(lidos) < len(x) * 2 // 20, sum(lidos)  # menos de 5% do membro de 1 MB
+
+
+def test_load_stream_nao_le_o_audio_para_contar_as_amostras(monkeypatch, tmp_path):
+    # `d["x"].shape[0]` descomprime o áudio de cada shard só para saber o tamanho; o tamanho
+    # vem do cabeçalho do `.npy`. O áudio só é lido por intervalo, quando alguém o pede.
+    base = str(tmp_path)
+    _publica(monkeypatch, base, "val", np.zeros(50 * ww.SR, np.int16))
+    pedidos = []
+    real = np.load
+
+    class Espia:
+        def __init__(self, d):
+            self.d = d
+
+        def __getitem__(self, key):
+            pedidos.append(key)
+            return self.d[key]
+
+        def __getattr__(self, nome):
+            return getattr(self.d, nome)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.d.close()
+
+    monkeypatch.setattr(ww.np, "load", lambda *a, **k: Espia(real(*a, **k)))
+    for with_x in (False, True):
+        st = ww.load_stream("val", with_x=with_x)
+        assert np.isclose(st["hours"], 50 / 3600)
+    assert pedidos and "x" not in pedidos, set(pedidos)
+
+
 def test_leitura_de_um_lote_nao_abre_os_outros_shards(tmp_path):
     # O leitor guarda só caminho e tamanho: ler o primeiro lote não abre o áudio dos outros.
     base = str(tmp_path)
