@@ -1947,6 +1947,8 @@ def cmd_eval(small):
     report = {"threshold_from_val": thr, "patience_from_val": pat, "val_at_pick": best,
               "recall_at_fa": {"val": recall_at_fa(val)}, "val_curves": val,
               "shards_sha256": {s: shards_sha256(s) for s in st},
+              # o registro do que foi medido: a cabeça carregada e o ONNX da passada (T22)
+              "head_sha256": sha256_file(path("out", "head.pt")), "onnx_sha256": sha256_file(onnx_fn),
               "splits": {"val": _source_report(v0["fa_by_source"], "val")}}
     tabelas = [("validação", val)]
     if final:

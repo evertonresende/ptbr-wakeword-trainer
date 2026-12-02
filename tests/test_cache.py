@@ -5,6 +5,7 @@ objetos falsos, e o resto do caminho (streams, placar, relatório) é o de verda
 
 Roda com `.venv/bin/python -m pytest -q tests/test_cache.py`.
 """
+import hashlib
 import json
 import os
 import sys
@@ -193,6 +194,23 @@ def test_eval_completo_continua_com_as_chaves_de_teste(monkeypatch, tmp_path):
     rel = json.loads(_texto_do_relatorio(base))
     assert {"test_streaming_official", "test_curves_batch"} <= set(rel)
     assert set(rel["shards_sha256"]) == {"val", "test"} and "fixture" not in json.dumps(rel)
+
+
+def test_eval_grava_o_sha256_da_cabeca_e_do_onnx_em_toda_execucao(monkeypatch, tmp_path):
+    base = str(tmp_path)
+    for small, dev_only, splits in ((False, False, ("val", "test")), (True, False, ("val", "fixture")),
+                                    (False, True, ("val",))):
+        _publica_streams(monkeypatch, base, splits)
+        with open(os.path.join(base, "out", "head.pt"), "wb") as f:
+            f.write(b"cabeca %d" % len(splits))
+        with open(os.path.join(base, "out", f"{ww.NAME}.onnx"), "wb") as f:
+            f.write(b"onnx %d" % dev_only)
+        with monkeypatch.context() as m:
+            m.setattr(ww, "DEV_ONLY", dev_only)
+            ww.cmd_eval(small)
+        rel = json.loads(_texto_do_relatorio(base))
+        assert rel["head_sha256"] == hashlib.sha256(b"cabeca %d" % len(splits)).hexdigest()
+        assert rel["onnx_sha256"] == hashlib.sha256(b"onnx %d" % dev_only).hexdigest()
 
 
 # ---------------------------------------------------------------- sample

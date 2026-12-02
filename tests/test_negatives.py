@@ -1835,6 +1835,9 @@ def _modelos_falsos(monkeypatch, base, scorer, batch=None):
     sequencial: um processo `spawn` não enxerga nenhum patch.
     """
     os.makedirs(os.path.join(base, "out"), exist_ok=True)
+    for nome in ("head.pt", f"{ww.NAME}.onnx"):  # o relatório guarda o sha256 dos dois
+        with open(os.path.join(base, "out", nome), "wb") as f:
+            f.write(nome.encode())
     monkeypatch.setattr(ww, "ROOT", base)
     monkeypatch.setitem(sys.modules, "torch", _torch_falso())
     monkeypatch.setattr(ww, "build_head", lambda: _NetFalsa())
