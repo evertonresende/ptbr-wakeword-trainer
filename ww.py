@@ -1243,10 +1243,12 @@ def stream_shard_path(split, i):
 
 
 def _sweep_stream_files(split, keep):
-    """Apaga o que sobrou de publicações de `split` que nenhum manifesto publicado nomeia.
+    """Apaga os arquivos de publicação de `split` fora de `keep`, os nomes que o manifesto cita.
 
-    Cobre o temporário de uma execução morta (o nome leva o PID dela, que a seguinte nunca
-    repete) e os shards de uma geração que já foi trocada. Só mexe nos nomes do split.
+    Só é chamada depois de o `os.replace` do manifesto voltar, com os nomes que esta execução
+    acabou de publicar: o conjunto citado é sabido sem reler o manifesto, e nenhuma falha de
+    leitura vira "nada publicado". Leva a geração trocada e as sobras de tentativas que falharam
+    ou morreram (shards, `.emb.npz` e temporários do manifesto). Só mexe nos nomes do split.
     """
     prefix = f"stream_{split}_"
     for n in os.listdir(path("work")):
@@ -1263,7 +1265,10 @@ def write_stream_shards(split, x, events, texts, sources, small):
     Cada geração tem nomes exclusivos (`stream_<split>_<geração>_<i>.npz`): nenhum arquivo de
     um manifesto já publicado é reescrito. Só o manifesto (`stream_<split>.json`, trocado por
     `os.replace`, por último) publica o conjunto novo, e só então a geração velha é apagada.
-    Uma falha, em qualquer ponto, deixa o cache anterior como estava, ou nenhum cache.
+
+    Nenhum caminho de falha apaga arquivo: o que uma tentativa interrompida gravou não é citado
+    por manifesto nenhum, então nenhum leitor o vê, e a próxima publicação que termina bem o
+    varre. Assim o manifesto em disco sempre cita uma geração inteira, a anterior ou a nova.
     """
     max_n = stream_shard_seconds(small)
     parts = audio_shards(x, max_n)
@@ -1273,64 +1278,36 @@ def write_stream_shards(split, x, events, texts, sources, small):
         starts.append(off)
         off += len(p)
     os.makedirs(path("work"), exist_ok=True)
-    try:
-        current = set(_manifest_names(split))
-    except ValueError:  # manifesto ilegível: nenhum cache a proteger
-        current = set()
-    _sweep_stream_files(split, current)  # sobras de uma execução que morreu no meio
     gen = uuid.uuid4().hex[:12]
     names = [f"stream_{split}_{gen}_{i}.npz" for i in range(len(parts))]
     files = [path("work", n) for n in names]
     man = stream_manifest_path(split)
     mtmp = f"{man}.tmp{os.getpid()}"
-    try:
-        for i, p in enumerate(parts):
-            a, b = starts[i], starts[i] + len(p)
-            ev = [e for e in events if a <= int(round(e[1] * SR)) < b]
-            tx = [t for e, t in zip(events, texts) if a <= int(round(e[1] * SR)) < b]
-            src = [(max(s, a / SR), min(e, b / SR), name_)
-                   for s, e, name_ in sources if min(e, b / SR) > max(s, a / SR)]
-            np.savez(files[i], x=p, offset=a, events=json.dumps(ev), texts=json.dumps(tx),
-                     sources=json.dumps(src), hours=hours)
-        shards = load_audio_shards(files)
-        emb, times = stream_embeddings_shards(shards)
-        del shards  # solta o que o leitor abriu antes de reescrever os arquivos
-        # Cada quadro mora no shard que contém o fim do seu áudio; a série juntada fica na ordem do tempo.
-        idx = np.searchsorted(np.array(starts), times * SR, side="right") - 1
-        idx = np.clip(idx, 0, len(parts) - 1)
-        for i, fn in enumerate(files):
-            d = np.load(fn)
-            next_tmp = f"{fn}.emb.npz"
-            np.savez(next_tmp, x=d["x"], offset=d["offset"], events=d["events"], texts=d["texts"],
-                     sources=d["sources"], hours=d["hours"], emb=emb[idx == i].astype(np.float16),
-                     times=times[idx == i])
-            os.replace(next_tmp, fn)
-        with open(mtmp, "w", encoding="utf-8") as f:
-            json.dump(names, f, ensure_ascii=False)
-        # O manifesto é o último arquivo trocado: antes dele, o conjunto novo não existe para o leitor.
-        os.replace(mtmp, man)
-    except BaseException:
-        # Uma falha não deixa arquivo desta geração: o cache anterior (se havia) fica intacto.
-        # Quem diz o que está publicado é o manifesto em disco, não o ponto em que a exceção
-        # chegou: se a troca concluiu e a interrupção veio antes de o `os.replace` voltar, ele já
-        # nomeia esta geração, e apagá-la deixaria um manifesto sem nenhum shard.
-        try:
-            published = set(_manifest_names(split))
-        except (OSError, ValueError):  # manifesto ilegível: nada está publicado
-            published = set()
-        for fn in files:
-            for leftover in (fn, f"{fn}.emb.npz"):
-                if os.path.basename(leftover) in published:
-                    continue
-                try:
-                    os.remove(leftover)
-                except OSError:
-                    pass
-        try:
-            os.remove(mtmp)
-        except OSError:
-            pass
-        raise
+    for i, p in enumerate(parts):
+        a, b = starts[i], starts[i] + len(p)
+        ev = [e for e in events if a <= int(round(e[1] * SR)) < b]
+        tx = [t for e, t in zip(events, texts) if a <= int(round(e[1] * SR)) < b]
+        src = [(max(s, a / SR), min(e, b / SR), name_)
+               for s, e, name_ in sources if min(e, b / SR) > max(s, a / SR)]
+        np.savez(files[i], x=p, offset=a, events=json.dumps(ev), texts=json.dumps(tx),
+                 sources=json.dumps(src), hours=hours)
+    shards = load_audio_shards(files)
+    emb, times = stream_embeddings_shards(shards)
+    del shards  # solta o que o leitor abriu antes de reescrever os arquivos
+    # Cada quadro mora no shard que contém o fim do seu áudio; a série juntada fica na ordem do tempo.
+    idx = np.searchsorted(np.array(starts), times * SR, side="right") - 1
+    idx = np.clip(idx, 0, len(parts) - 1)
+    for i, fn in enumerate(files):
+        d = np.load(fn)
+        next_tmp = f"{fn}.emb.npz"
+        np.savez(next_tmp, x=d["x"], offset=d["offset"], events=d["events"], texts=d["texts"],
+                 sources=d["sources"], hours=d["hours"], emb=emb[idx == i].astype(np.float16),
+                 times=times[idx == i])
+        os.replace(next_tmp, fn)
+    with open(mtmp, "w", encoding="utf-8") as f:
+        json.dump(names, f, ensure_ascii=False)
+    # O manifesto é o último arquivo trocado: antes dele, o conjunto novo não existe para o leitor.
+    os.replace(mtmp, man)
     _sweep_stream_files(split, set(names))  # a geração anterior já não é lida por ninguém
     return files
 

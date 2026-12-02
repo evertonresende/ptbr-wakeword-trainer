@@ -8,6 +8,8 @@ necessário (mais de 1.800 s onde o teste de igualdade pede).
 Roda com `.venv/bin/python -m pytest -q tests/test_negatives.py`; os testes pedem as fixtures
 do pytest (`tmp_path`, `monkeypatch`).
 """
+import builtins
+import errno
 import io
 import json
 import os
@@ -625,13 +627,18 @@ def test_falha_antes_da_publicacao_e_nova_execucao(monkeypatch, tmp_path):
         raise RuntimeError("falha de propósito no embedding")
     with pytest.raises(RuntimeError):
         _publica(monkeypatch, base, "val", x, emb=emb_falha)
+    # O que a tentativa gravou não tem manifesto: nenhum leitor o toma por cache.
     assert ww.stream_shard_files("val") == []
-    sobra = [n for n in os.listdir(os.path.join(base, "work")) if n.startswith("stream_val_")]
-    assert sobra == [], sobra  # nada com nome público ficou para trás
-    # Nova execução: o conjunto fecha e é lido.
+    with pytest.raises(FileNotFoundError):
+        ww.load_stream("val")
+    with pytest.raises(FileNotFoundError):
+        ww.stream_shard_path("val", 0)
+    # Nova execução: o conjunto fecha e é lido, e a sobra da tentativa sai.
     paths = _publica(monkeypatch, base, "val", x)
     assert len(paths) >= 3 and ww.stream_shard_files("val") == paths
     assert len(ww.load_stream("val")["times"]) > 0
+    resto = set(os.listdir(os.path.join(base, "work")))
+    assert resto == {os.path.basename(p) for p in paths} | {"stream_val.json"}, resto
 
 
 def test_falha_durante_a_publicacao_e_nova_execucao(monkeypatch, tmp_path):
@@ -731,8 +738,12 @@ def test_falha_na_troca_do_manifesto_deixa_o_cache_antigo_intacto(monkeypatch, t
     with pytest.raises(OSError):
         _publica(monkeypatch, base, "val", np.full(70 * ww.SR, 2, np.int16))
     assert ww.stream_shard_files("val") == a and _sha_de(a) == hashes
+    assert ww.load_stream("val")["hours"] == 50 / 3600
+    # O que a tentativa gravou não é citado e sai na próxima publicação que termina bem.
+    monkeypatch.setattr(ww.os, "replace", real)
+    b = _publica(monkeypatch, base, "val", np.full(70 * ww.SR, 2, np.int16))
     assert sorted(os.listdir(os.path.join(base, "work"))) == sorted(
-        [os.path.basename(p) for p in a] + ["stream_val.json"])  # nenhum arquivo da tentativa
+        [os.path.basename(p) for p in b] + ["stream_val.json"])
 
 
 def _interrompe_logo_depois_do_manifesto(monkeypatch):
@@ -775,8 +786,9 @@ def test_interrupcao_depois_da_troca_do_manifesto_nao_apaga_a_geracao_publicada(
         assert len(resto) == 2 and not (resto & antiga), (caso, resto)  # a seguinte limpa a antiga
 
 
-def test_interrupcao_antes_da_troca_do_manifesto_apaga_so_a_geracao_nova(monkeypatch, tmp_path):
-    # O contraponto: o manifesto em disco ainda nomeia a geração antiga, que fica; a nova sai.
+def test_interrupcao_antes_da_troca_do_manifesto_deixa_a_geracao_antiga_publicada(monkeypatch, tmp_path):
+    # O contraponto: o manifesto em disco ainda nomeia a geração antiga, que fica intacta e lida.
+    # A nova não é citada por manifesto nenhum e sai na próxima publicação que termina bem.
     base = str(tmp_path)
     antigos = _publica(monkeypatch, base, "val", np.full(50 * ww.SR, 1, np.int16))
     hashes = _sha_de(antigos)
@@ -790,8 +802,104 @@ def test_interrupcao_antes_da_troca_do_manifesto_apaga_so_a_geracao_nova(monkeyp
     with pytest.raises(KeyboardInterrupt):
         _publica(monkeypatch, base, "val", np.full(70 * ww.SR, 2, np.int16))
     assert ww.stream_shard_files("val") == antigos and _sha_de(antigos) == hashes
+    assert ww.load_stream("val")["hours"] == 50 / 3600
+    monkeypatch.setattr(ww.os, "replace", real)
+    novos = _publica(monkeypatch, base, "val", np.full(70 * ww.SR, 2, np.int16))
     assert sorted(os.listdir(os.path.join(base, "work"))) == sorted(
-        [os.path.basename(p) for p in antigos] + ["stream_val.json"])
+        [os.path.basename(p) for p in novos] + ["stream_val.json"])
+
+
+def _manifesto_ilegivel(monkeypatch, split, tipo):
+    """Com `estado["ligado"]`, ler `work/stream_<split>.json` falha; o arquivo em disco não muda.
+
+    `tipo` "eio": a abertura levanta `OSError(EIO)`; "json": o texto lido vem cortado e o
+    `json.load` levanta `JSONDecodeError`. Vale para quem abrir o manifesto por `open`.
+    """
+    estado = {"ligado": False}
+    real = builtins.open
+
+    def abre(file, mode="r", *a, **k):
+        alvo = isinstance(file, str) and os.path.basename(file) == f"stream_{split}.json"
+        if estado["ligado"] and alvo and "r" in mode:
+            if tipo == "eio":
+                raise OSError(errno.EIO, "falha de leitura de propósito", file)
+            return io.StringIO('["stream_')
+        return real(file, mode, *a, **k)
+    monkeypatch.setattr(builtins, "open", abre)
+    return estado
+
+
+def _confere_publicado(base, split, n):
+    """Todo nome do manifesto existe, e `load_stream` e `sample` abrem a geração publicada."""
+    with open(os.path.join(base, "work", f"stream_{split}.json"), encoding="utf-8") as f:
+        nomes = json.load(f)
+    faltam = [n_ for n_ in nomes if not os.path.exists(os.path.join(base, "work", n_))]
+    assert nomes and not faltam, faltam
+    assert len(ww.load_stream(split, with_x=True)["x"]) == n
+    assert len(ex.sample(os.path.join(base, "check.wav"))) >= 10
+
+
+def test_manifesto_ilegivel_depois_da_troca_nao_apaga_o_que_ele_cita(monkeypatch, tmp_path):
+    # Rodada 3: a troca concluiu, o Ctrl-C chegou antes de o `os.replace` voltar, e a releitura
+    # do manifesto falhou (EIO ou JSON cortado). A limpeza da exceção tomava a falha por "nada
+    # publicado" e apagava os shards que o manifesto em disco cita. Com a leitura de volta, todo
+    # nome citado existe e os dois leitores abrem a geração, na primeira publicação e na seguinte.
+    x = _sample_audio()
+    eventos = _sample_eventos("voz")
+    for tipo in ("eio", "json"):
+        for caso in ("primeira", "republicacao"):
+            base = str(tmp_path / f"{tipo}-{caso}")
+            if caso == "republicacao":
+                _publica(monkeypatch, base, "test", np.zeros(50 * ww.SR, np.int16), shard_s=200)
+            with monkeypatch.context() as m:
+                ilegivel = _manifesto_ilegivel(m, "test", tipo)
+                real = os.replace
+
+                def replace(src, dst, real=real, ilegivel=ilegivel):
+                    real(src, dst)
+                    if str(dst).endswith(".json"):
+                        ilegivel["ligado"] = True
+                        raise KeyboardInterrupt("interrupção logo depois da troca do manifesto")
+                m.setattr(ww.os, "replace", replace)
+                with pytest.raises(KeyboardInterrupt):
+                    _publica(m, base, "test", x, events=eventos, texts=["t"] * 10, shard_s=200)
+            monkeypatch.setattr(ww, "ROOT", base)
+            _confere_publicado(base, "test", len(x))
+
+
+def test_manifesto_ilegivel_numa_republicacao_nao_apaga_a_geracao_publicada(monkeypatch, tmp_path):
+    # Rodada 3: a varredura do começo tomava um manifesto ilegível por "nada publicado" e apagava
+    # a geração que ele cita; com a troca nova interrompida, o manifesto ficava sem shard. Aqui a
+    # leitura falha do começo ao fim de duas publicações: uma interrompida antes da troca, que
+    # deixa a geração antiga intacta, e outra que termina bem, publica a nova e varre o resto.
+    x = _sample_audio()
+    eventos = _sample_eventos("voz")
+    for tipo in ("eio", "json"):
+        base = str(tmp_path / tipo)
+        antigos = _publica(monkeypatch, base, "test", x, events=eventos, texts=["t"] * 10, shard_s=200)
+        hashes = _sha_de(antigos)
+        with monkeypatch.context() as m:
+            _manifesto_ilegivel(m, "test", tipo)["ligado"] = True
+            real = os.replace
+
+            def replace(src, dst, real=real):
+                if str(dst).endswith(".json"):
+                    raise KeyboardInterrupt("interrupção antes da troca do manifesto")
+                return real(src, dst)
+            m.setattr(ww.os, "replace", replace)
+            with pytest.raises(KeyboardInterrupt):
+                _publica(m, base, "test", x[::-1].copy(), events=eventos, texts=["t"] * 10, shard_s=200)
+        monkeypatch.setattr(ww, "ROOT", base)
+        assert ww.stream_shard_files("test") == antigos and _sha_de(antigos) == hashes, tipo
+        _confere_publicado(base, "test", len(x))
+        with monkeypatch.context() as m:
+            _manifesto_ilegivel(m, "test", tipo)["ligado"] = True
+            novos = _publica(m, base, "test", x, events=eventos, texts=["t"] * 10, shard_s=200)
+        monkeypatch.setattr(ww, "ROOT", base)
+        assert ww.stream_shard_files("test") == novos, tipo
+        _confere_publicado(base, "test", len(x))
+        resto = {n for n in os.listdir(os.path.join(base, "work")) if n.startswith("stream_test")}
+        assert resto == {os.path.basename(p) for p in novos} | {"stream_test.json"}, (tipo, resto)
 
 
 def test_cache_de_nomes_numerados_segue_legivel_e_sobrevive_a_falha(monkeypatch, tmp_path):
@@ -817,13 +925,16 @@ def test_cache_de_nomes_numerados_segue_legivel_e_sobrevive_a_falha(monkeypatch,
     assert ww.stream_shard_files("val") == antigos and _sha_de(antigos) == hashes
 
 
-def test_sobras_saem_antes_de_gravar_mesmo_se_a_publicacao_nova_falha(monkeypatch, tmp_path):
-    # Os shards de uma execução morta ocupam o disco do runtime: a limpeza vem antes de a nova
-    # gravar, não só depois de ela dar certo. O cache publicado antes não é uma sobra.
+def test_sobras_ficam_inertes_ate_a_proxima_publicacao_que_termina_bem(monkeypatch, tmp_path):
+    # Sobras de uma execução morta, ao lado de um cache publicado, e uma publicação nova que falha:
+    # o cache publicado segue intacto e lido, e nenhuma sobra é lida. Só a publicação que termina
+    # bem as varre, porque só ela sabe, sem reler o manifesto, o que ele cita.
     base = str(tmp_path)
     a = _publica(monkeypatch, base, "val", np.full(50 * ww.SR, 1, np.int16))
+    hashes = _sha_de(a)
     work = os.path.join(base, "work")
-    sobras = ["stream_val_0.tmp99999.npz", "stream_val_deadbeef_0.npz", "stream_val_deadbeef_0.npz.emb.npz"]
+    sobras = ["stream_val_0.tmp99999.npz", "stream_val_deadbeef_0.npz", "stream_val_deadbeef_0.npz.emb.npz",
+              "stream_val.json.tmp99999"]
     for nome in sobras:
         open(os.path.join(work, nome), "wb").write(b"x")
 
@@ -831,7 +942,10 @@ def test_sobras_saem_antes_de_gravar_mesmo_se_a_publicacao_nova_falha(monkeypatc
         raise RuntimeError("falha de propósito")
     with pytest.raises(RuntimeError):
         _publica(monkeypatch, base, "val", np.zeros(70 * ww.SR, np.int16), emb=falha)
-    assert sorted(os.listdir(work)) == sorted([os.path.basename(p) for p in a] + ["stream_val.json"])
+    assert ww.stream_shard_files("val") == a and _sha_de(a) == hashes
+    assert ww.load_stream("val")["hours"] == 50 / 3600
+    b = _publica(monkeypatch, base, "val", np.zeros(70 * ww.SR, np.int16))
+    assert sorted(os.listdir(work)) == sorted([os.path.basename(p) for p in b] + ["stream_val.json"])
 
 
 def test_sobras_de_outra_execucao_saem_na_proxima_publicacao(monkeypatch, tmp_path):
