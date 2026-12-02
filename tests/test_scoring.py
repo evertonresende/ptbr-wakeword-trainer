@@ -159,20 +159,24 @@ def test_arquivos_de_palavra_bem_formados():
         assert not [n for n in w["hard_negatives"] if palavra in n.lower().split()], f"{f}: parecida com a palavra exata"
 
 
-def _cache(base, com_voz=False, com_clipes=True, fundo=("a.wav", "b.wav", "c.wav")):
+def _cache(base, com_voz=False, com_clipes=True, fundo=("a.wav", "b.wav", "c.wav"),
+           who_por_kind=None, com_textos=None):
     """Um `work/` sintético do split `val`: o stream e, se pedido, os clipes.
 
-    Os eventos saem na ordem que o `build_stream` dá para a lista de fundo `fundo` (a que a
-    retomada antiga tentava refazer): `com_voz` grava o formato v2, com a voz de cada um, e
-    sem ele o v1, sem voz. Devolve `(tipo, voz, índice no arquivo, início)` por evento.
+    Os eventos saem na ordem que o `build_stream` dá para a lista de fundo `fundo`.
+    `com_voz` grava o formato v2, com a voz de cada um; sem ele o v1, sem voz. Um cache v2
+    também grava o texto de cada fala junto do stream; `com_textos` (padrão: igual a
+    `com_voz`) desliga essa gravação. Devolve `(tipo, voz, índice no arquivo, início)` por
+    evento.
     """
     work = os.path.join(base, "work")
     os.makedirs(work, exist_ok=True)
-    who_por_kind = {
-        "pos": ["kokoro:af_nicole", "kokoro:af_nicole", "kokoro:bm_daniel", "kokoro:bm_daniel"],
-        "neg": ["kokoro:af_nicole", "kokoro:bm_daniel", "kokoro:hf_beta"],
-        "sent": ["kokoro:hf_beta", "kokoro:hf_beta"],
-    }
+    if who_por_kind is None:
+        who_por_kind = {
+            "pos": ["kokoro:af_nicole", "kokoro:af_nicole", "kokoro:bm_daniel", "kokoro:bm_daniel"],
+            "neg": ["kokoro:af_nicole", "kokoro:bm_daniel", "kokoro:hf_beta"],
+            "sent": ["kokoro:hf_beta", "kokoro:hf_beta"],
+        }
     if com_clipes:
         for kind, who in who_por_kind.items():
             n = len(who)
@@ -190,8 +194,12 @@ def _cache(base, com_voz=False, com_clipes=True, fundo=("a.wav", "b.wav", "c.wav
     n = 2000  # 200 s de quadros: a exposição de escuta fica positiva depois das janelas
     times = (np.arange(n) + 1) * ww.FRAME / ww.SR
     emb = np.random.default_rng(0).standard_normal((n, 96)).astype(np.float16)
+    extra = {}
+    grava_texto = com_voz if com_textos is None else com_textos
+    if grava_texto:
+        extra["texts"] = json.dumps([f"{kind}{j}" for kind, _, j in items])
     np.savez(os.path.join(work, "stream_val.npz"), x=np.zeros(10, np.int16), emb=emb,
-             times=times, events=json.dumps(events), hours=n * ww.FRAME / ww.SR / 3600)
+             times=times, events=json.dumps(events), hours=n * ww.FRAME / ww.SR / 3600, **extra)
     return [(kind, w, j, 10.0 + 4.0 * i) for i, (kind, w, j) in enumerate(items)]
 
 
@@ -345,29 +353,107 @@ def test_diag_main_le_os_dois_formatos_de_evento(tmp_path=None):
         ww.ROOT, ww.speech_files = raiz, fala
 
 
-def test_diag_nao_atribui_texto_quando_a_ordem_nao_bate(tmp_path=None):
-    # Voz gravada no stream, mas os clipes no disco vieram de outro `gen`: a retomada daria
-    # outra voz para o mesmo evento. A voz gravada continua valendo; o texto de cada parecida
-    # não pode sair de uma ordem que não bate com ela.
+def test_diag_nao_troca_o_texto_de_dois_clipes_da_mesma_voz(tmp_path=None):
+    # Duas parecidas da mesma voz: com outra lista de fundo a retomada antiga mantinha a
+    # sequência de tipos e vozes e trocava os dois clipes de posição, então o texto de neg1
+    # saía como neg0. O texto gravado junto do stream é o único que vale.
+    base = str(tmp_path) if tmp_path else tempfile.mkdtemp()
+    raiz, fala = ww.ROOT, ww.speech_files
+    ww.ROOT = base
+    ww.speech_files = lambda role, small: ["a.wav", "b.wav", "c.wav"]
+    voz = "kokoro:af_nicole"
+    quem = {"pos": [voz, voz], "neg": [voz, voz], "sent": ["kokoro:hf_beta"]}
+    try:
+        itens = _cache(base, com_voz=True, com_clipes=True, who_por_kind=quem)
+        inicio = next(t for k, _, _, t in itens if k == "neg")
+        j_neg = next(j for k, _, j, t in itens if k == "neg" and t == inicio)
+        assert j_neg == 1  # a primeira parecida é o segundo clipe do arquivo
+        outra = [f"x{i}.wav" for i in range(50)]  # mesma sequência de tipos/vozes, clipes trocados
+        novo = _diag_saida(base, com_voz=True, fundo=outra, itens=itens)
+        assert f"neg{j_neg} 1/1" in novo
+        assert "neg0" not in novo
+    finally:
+        ww.ROOT, ww.speech_files = raiz, fala
+
+
+def test_diag_sem_o_texto_gravado_mostra_a_voz_e_texto_indisponivel(tmp_path=None):
+    # Um cache v2 anterior a este texto não tem o texto de cada fala: as vozes gravadas
+    # aparecem, mas o texto de cada parecida fica indisponível em vez de ser chutado.
+    base = str(tmp_path) if tmp_path else tempfile.mkdtemp()
+    raiz, fala = ww.ROOT, ww.speech_files
+    ww.ROOT = base
+    ww.speech_files = lambda role, small: ["a.wav", "b.wav", "c.wav"]
+    try:
+        itens = _cache(base, com_voz=True, com_clipes=True, com_textos=False)
+        j_neg = next(j for k, _, j, _ in itens if k == "neg")
+        novo = _diag_saida(base, com_voz=True, itens=itens)
+        assert "kokoro:af_nicole" in novo
+        assert "textos das parecidas indisponíveis" in novo
+        assert "parecidas que dispararam" not in novo and f"neg{j_neg}" not in novo
+    finally:
+        ww.ROOT, ww.speech_files = raiz, fala
+
+
+def test_streams_grava_o_texto_de_cada_fala_junto_do_evento(tmp_path=None):
+    # O texto de cada fala entra no npz do stream, paralelo aos eventos, na ordem em que o
+    # build_stream os insere (o clipe é identificado pelo primeiro valor do áudio).
+    base = str(tmp_path) if tmp_path else tempfile.mkdtemp()
+    raiz, fala, ler, posicionar, emb = ww.ROOT, ww.speech_files, ww.read, ww.place, ww.stream_embeddings
+    ww.ROOT = base
+    ww.speech_files = lambda role, small: [os.path.join(base, f"{i}.wav") for i in range(3)]
+    ww.read = lambda f: np.zeros(4800, np.float32)
+    colocados = []
+
+    def posicionar_falso(clip, bg, rng, n=ww.CLIP, end_jitter=0.3):
+        colocados.append(int(round(float(clip[0]) * 32767)))
+        return np.zeros(n, np.float32)
+
+    ww.place = posicionar_falso
+    ww.stream_embeddings = lambda F, x: (np.zeros((len(x) // ww.FRAME, 96), np.float32),
+                                         (np.arange(len(x) // ww.FRAME) + 1) * ww.FRAME / ww.SR)
+    base_kind = {"pos": 1000, "neg": 2000, "sent": 3000}
+    os.makedirs(os.path.join(base, "work"), exist_ok=True)
+    for kind, inicio in base_kind.items():
+        n = 2
+        np.savez(os.path.join(base, "work", f"clips_{kind}_val.npz"),
+                 audio=np.concatenate([np.full(100, inicio + j, np.int16) for j in range(n)]),
+                 offs=np.arange(n + 1) * 100, who=np.array([f"voz:{kind}{j}" for j in range(n)]),
+                 text=np.array([f"{kind}{j}" for j in range(n)]))
+    try:
+        st = ww.streams(False, splits=("val",))["val"]
+        textos = json.loads(str(np.load(os.path.join(base, "work", "stream_val.npz"))["texts"]))
+        assert len(textos) == len(st["events"]) == len(colocados) == 6
+        for (kind, _, _, voice), texto, valor in zip(st["events"], textos, colocados):
+            j = valor - base_kind[kind]
+            assert texto == f"{kind}{j}"
+            assert voice == f"voz:{kind}{j}"
+    finally:
+        ww.ROOT, ww.speech_files, ww.read, ww.place = raiz, fala, ler, posicionar
+        ww.stream_embeddings = emb
+
+
+def test_diag_usa_o_texto_gravado_e_ignora_os_clipes_do_disco(tmp_path=None):
+    # O texto vem gravado no stream: trocar as vozes dos clipes no disco (outro `gen`) não
+    # muda a voz gravada nem o texto que disparou.
     base = str(tmp_path) if tmp_path else tempfile.mkdtemp()
     raiz, fala = ww.ROOT, ww.speech_files
     ww.ROOT = base
     ww.speech_files = lambda role, small: ["a.wav", "b.wav", "c.wav"]
     try:
         itens = _cache(base, com_voz=True, com_clipes=True)
-        j_neg = next(j for k, _, j, _ in itens if k == "neg")
+        inicio = next(t for k, _, _, t in itens if k == "neg")
+        j_neg = next(j for k, _, j, t in itens if k == "neg" and t == inicio)
         texto = f"neg{j_neg}"
-        # A voz de cada fala troca no arquivo, mas as contagens por tipo não: a retomada
-        # encontra os mesmos tipos na mesma ordem, com outras vozes.
+        # A voz de cada fala troca no arquivo: nada disso pode chegar ao diag.
         for kind in ("pos", "neg", "sent"):
             fn = os.path.join(base, "work", f"clips_{kind}_val.npz")
             d = dict(np.load(fn))
             d["who"] = np.array([f"outra:v{i}" for i in range(len(d["who"]))])
             np.savez(fn, **d)
         novo = _diag_saida(base, com_voz=True, itens=itens)
-        assert "outra:v" not in novo  # a voz gravada é a que vale
-        assert "kokoro:af_nicole" in novo and "ordem dos eventos não confirmada" in novo
-        assert "parecidas que dispararam" not in novo and texto not in novo
+        assert "outra:v" not in novo
+        assert "kokoro:af_nicole" in novo
+        assert f"{texto} 1/1" in novo
     finally:
         ww.ROOT, ww.speech_files = raiz, fala
 

@@ -477,15 +477,21 @@ def cmd_feats(small, only=None):
 
 # ---------------------------------------------------------------- streams (val/test)
 def build_stream(split, small, rng):
-    """Fala real do split com as falas TTS do split inseridas em horas conhecidas."""
+    """Fala real do split com as falas TTS do split inseridas em horas conhecidas.
+
+    Devolve também o texto de cada fala, na ordem dos eventos: a voz sozinha não identifica o
+    clipe (dois clipes da mesma voz podem trocar de posição), então o texto tem que viajar
+    junto com o stream desde a criação.
+    """
     files = list(rng.permutation(speech_files(split, small)))
     items = []
     for kind in ("pos", "neg", "sent"):
-        clips, who = load_clips(path("work", f"clips_{kind}_{split}.npz"))
-        items += [(kind, c, w) for c, w in zip(clips, who)]
+        fn = path("work", f"clips_{kind}_{split}.npz")
+        clips, who = load_clips(fn)
+        items += [(kind, c, w, said) for c, w, said in zip(clips, who, load_texts(fn))]
     items = [items[i] for i in rng.permutation(len(items))]
     bg = Backgrounds(files, rng, max_files=100)
-    parts, events, t, k = [], [], 0, 0
+    parts, events, texts, t, k = [], [], [], 0, 0
     tail = np.zeros(int(1.2 * SR), np.float32)  # pausa depois da fala (só o chiado)
 
     def add(seg):  # chiado de microfone e int16 por pedaço: horas de áudio em float32 não cabem 3 vezes
@@ -495,14 +501,15 @@ def build_stream(split, small, rng):
         add(x / (np.abs(x).max() + 1e-9) * rng.uniform(0.1, 0.8))
         t += len(x)
         while k < min((i + 1) * len(items) // len(files), len(items)):  # espalha por igual
-            kind, w, voice = items[k]
+            kind, w, voice, said = items[k]
             seg = place(w, bg, rng, n=len(w) + int(0.6 * SR), end_jitter=0)  # 0,6 s de fundo + fala
             events.append((kind, (t + len(seg) - 1.1 * len(w)) / SR, (t + len(seg)) / SR, voice))
+            texts.append(said)
             add(seg)
             add(tail)
             t += len(seg) + len(tail)
             k += 1
-    return np.concatenate(parts), events
+    return np.concatenate(parts), events, texts
 
 
 def _stream_chunk(job):
@@ -662,9 +669,12 @@ def streams(small, splits=("val", "test"), with_x=False):
     for split in splits:
         fn = path("work", f"stream_{split}.npz")
         if not os.path.exists(fn):
-            x, events = build_stream(split, small, np.random.default_rng({"val": 11, "test": 13}[split]))
+            x, events, texts = build_stream(split, small, np.random.default_rng({"val": 11, "test": 13}[split]))
             emb, times = stream_embeddings(None, x)
-            np.savez(fn, x=x, emb=emb.astype(np.float16), times=times, events=json.dumps(events), hours=len(x) / SR / 3600)
+            # texts corre em paralelo aos eventos: o diag só mostra o texto de uma parecida
+            # quando ele veio no próprio stream. Um leitor que não o conhece o ignora.
+            np.savez(fn, x=x, emb=emb.astype(np.float16), times=times, events=json.dumps(events),
+                     texts=json.dumps(texts), hours=len(x) / SR / 3600)
             p(f"stream {split}: {len(x) / SR / 3600:.2f} h, {len(events)} falas")
             del x
         d = np.load(fn)
