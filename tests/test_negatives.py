@@ -266,6 +266,79 @@ def test_musica_do_musan_vem_so_de_music_e_noise(tmp_path):
     assert not ww.musan_member("musan/speech/x.flac")
 
 
+def test_modo_completo_sem_as_fatias_minimas_bloqueia(tmp_path):
+    # O modo completo exige a fatia do MUSAN em dev e em test. Sem o MUSAN, o MLS fecharia os
+    # pisos gerais e o split passaria calado; agora `data` para antes do `gen`.
+    base = str(tmp_path)
+    _tree(base, readers=30)  # o MUSAN da árvore padrão, com música legível
+    shutil.rmtree(os.path.join(base, "data", "musan"))
+    with _Root(base, _fake_seconds):
+        try:
+            ww.build_split(False)
+        except SystemExit as e:
+            assert "BLOQUEIO" in str(e) and "MUSAN" in str(e)
+        else:
+            raise AssertionError("fechou o split completo sem as fatias mínimas do MUSAN")
+
+
+def test_modo_completo_aceita_a_fatia_do_musan_com_a_musica_removida(tmp_path):
+    # A música pode cair (licença), e o ruído fecha a fatia: o protocolo permite.
+    base = str(tmp_path)
+    _tree(base, readers=30, music_license=False)
+    with _Root(base, _fake_seconds):
+        sp = ww.build_split(False)
+    assert sp["musan"]["music_kept"] is False
+    assert sp["val"]["hours"] >= 12.0 and sp["test"]["hours"] >= 24.0
+
+
+def test_ordem_sorteada_do_musan_e_consumida_em_sequencia(tmp_path):
+    # Cada faixa sorteada é usada uma vez: dev consome a ordem, depois test consome o que
+    # sobrou. Sem voltar para dev depois de começar test, e sem repetir faixa.
+    base = str(tmp_path)
+    _musan_tree(base, {f"music/m{i}.wav": "CC BY 4.0" for i in range(4)}, ruido=6, musica=4)
+    with _Root(base, lambda fn: 1800.0):  # cada faixa = 0,5 h: as fatias de 2 h nunca fecham
+        music, noise, _ = ww._musan_files()
+        dev, test, resto = ww._split_musan(music + noise, False)
+    assert not set(dev) & set(test)
+    assert not (set(dev) | set(test)) & set(resto)
+    assert len(dev) + len(test) + len(resto) == 10  # toda faixa em exatamente um lugar
+    # A ordem obtida é a da seed 1202 e o consumo é em sequência: as primeiras vão para dev.
+    order = sorted(music + noise)
+    order = [order[i] for i in np.random.default_rng(1202).permutation(len(order))]
+    assert dev == order[:len(dev)]
+
+
+def test_teste_nao_volta_para_dev_depois_de_comecar(tmp_path):
+    # No small a fatia é 0,1 h (6 min). Uma faixa de 4 min cabe em dev; a seguinte, também de
+    # 4 min, não cabe mais em dev e abre test. Se a ordem fosse consumida por prioridade, a
+    # faixa de 1 min seguinte voltaria para dev; a ordem sorteada é consumida em sequência.
+    base = str(tmp_path)
+    musan = _musan_tree(base, {f"music/m{i}.wav": "CC BY 4.0" for i in range(4)}, ruido=6, musica=4)
+    ordem = sorted([os.path.join(musan, "music", f"m{i}.wav") for i in range(4)]
+                   + [os.path.join(musan, "noise", f"n{i}.wav") for i in range(6)])
+    ordem = [ordem[i] for i in np.random.default_rng(1202).permutation(len(ordem))]
+    dur = {f: 240.0 for f in ordem}  # 4 min por faixa: duas já não cabem nos 6 min
+    dur[ordem[2]] = 60.0  # a terceira é curta e ainda caberia em dev
+    with _Root(base, lambda fn: dur[os.path.normpath(fn)]):
+        music, noise, _ = ww._musan_files()
+        dev, test, resto = ww._split_musan(music + noise, True)
+    assert dev == [ordem[0]], [os.path.basename(f) for f in dev]
+    assert test == [ordem[1], ordem[2]]  # a curta não volta para dev
+    assert dev + test + resto == ordem
+
+
+def test_no_small_a_ordem_do_musan_tambem_e_sequencial(tmp_path):
+    base = str(tmp_path)
+    _musan_tree(base, {f"music/m{i}.wav": "CC BY 4.0" for i in range(4)}, ruido=6, musica=4)
+    with _Root(base, lambda fn: 120.0):  # 2 min por faixa; a fatia do small é 0,1 h
+        music, noise, _ = ww._musan_files()
+        dev, test, resto = ww._split_musan(music + noise, True)
+    assert not set(dev) & set(test)
+    order = sorted(music + noise)
+    order = [order[i] for i in np.random.default_rng(1202).permutation(len(order))]
+    assert dev == order[:len(dev)] and test == order[len(dev):len(dev) + len(test)]
+
+
 def test_split_sem_leitor_repetido_e_estavel(tmp_path):
     base = str(tmp_path)
     _tree(base, readers=30)

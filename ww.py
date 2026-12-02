@@ -524,23 +524,33 @@ def _musan_files():
 
 
 def _split_musan(kept, small):
-    """Divide os arquivos do MUSAN por arquivo: dev, depois test, o resto train (seed 1202)."""
+    """Divide os arquivos do MUSAN por arquivo, consumindo a ordem sorteada em sequência.
+
+    A ordem é uma só (seed 1202): dev leva as primeiras faixas até a fatia, test as seguintes,
+    e o resto vai para train. Depois de test começar, nenhuma faixa volta para dev, mesmo que
+    ainda coubesse lá.
+    """
     kept = sorted(kept)
     order = [kept[i] for i in np.random.default_rng(1202).permutation(len(kept))]
     target = SMALL_PART_H if small else MUSAN_SLICE_H
     dev, test = [], []
     hd = ht = 0.0
-    used = set()
+    stage = 0  # 0 = enchendo dev, 1 = enchendo test, 2 = só train
     for f in order:
         s = file_seconds(f) / 3600
-        if hd < target and (not small or hd + s <= target + 1e-12):
-            dev.append(f)
-            hd += s
-            used.add(f)
-        elif ht < target and (not small or ht + s <= target + 1e-12):
-            test.append(f)
-            ht += s
-            used.add(f)
+        if stage == 0:
+            if hd < target and (not small or hd + s <= target + 1e-12):
+                dev.append(f)
+                hd += s
+                continue
+            stage = 1
+        if stage == 1:
+            if ht < target and (not small or ht + s <= target + 1e-12):
+                test.append(f)
+                ht += s
+                continue
+            stage = 2
+    used = set(dev) | set(test)
     return dev, test, [f for f in order if f not in used]
 
 
@@ -580,6 +590,13 @@ def build_split(small):
     fleurs_test = _cap(_fleurs_files("test"), SMALL_PART_H, small)
     mls_dev = _cap(_mls_files("dev"), SMALL_PART_H, small)
     mls_test = _cap(_mls_files("test"), SMALL_PART_H, small)
+    # No modo completo o MUSAN entra com uma fatia em cada split: sem ela os pisos gerais
+    # fechariam só com o MLS, e o stream deixaria de fora a fonte que o protocolo exige.
+    if not small:
+        for name, part in (("dev", dev_m), ("test", test_m)):
+            if not part:
+                raise SystemExit(f"BLOQUEIO: MUSAN sem fatia em {name} (música mantida: "
+                                 f"{music_kept}, ruído: {len(noise)} arquivos); pisos: {FLOORS}")
     dev_base = files_hours(mls_dev) + files_hours(dev_m)
     test_base = files_hours(fleurs_test) + files_hours(mls_test) + files_hours(test_m)
 
