@@ -370,6 +370,62 @@ def test_registro_pela_chave_sem_extensao(tmp_path):
     assert kept is True and len(music) == 4
 
 
+def _musica_com_faixas(tmp_path, nome, faixas, linhas):
+    """Música com `m0.wav`–`m2.wav` (CC BY 4.0 cada) e mais `faixas`, e as `linhas` de nota a mais.
+
+    Devolve (nomes das músicas mantidas, música mantida?, quantos ruídos).
+    """
+    base = str(tmp_path / nome)
+    musan = _musan_tree(base, {}, musica=3)
+    for faixa in faixas:
+        _wav(os.path.join(musan, "music", faixa))
+    with open(os.path.join(musan, "LICENSE.txt"), "w", encoding="utf-8") as f:
+        f.write("".join(f"m{i}.wav\tCC BY 4.0\n" for i in range(3)) + "".join(f"{x}\n" for x in linhas))
+    with _Root(base, _fake_seconds):
+        music, noise, kept = ww._musan_files()
+    return sorted(os.path.basename(f) for f in music), kept, len(noise)
+
+
+def test_ponto_de_dentro_do_nome_e_parte_do_nome_da_faixa(tmp_path):
+    # Rodada 4: a chave do registro perdia a "extensão" com `splitext`, e `m3.alt` virava `m3`.
+    # A nota válida `m3.alt` deixava `m3.alt.wav` sem registro (a música toda caía), o conflito
+    # entre `m3.alt.wav` e `m3.alt` não era visto, e `m3.alt` ou `m3.mp3` licenciavam `m3.wav`.
+    # O registro nomeia a faixa pelo nome dela, com ou sem a extensão de áudio, e só assim.
+    casos = {
+        "valida": (["m3.alt.wav"], ["m3.alt\tCC BY 4.0"], True),
+        "conflito": (["m3.alt.wav"], ["m3.alt.wav\tCC BY 4.0", "m3.alt\tCC BY-NC 4.0"], False),
+        "outra_faixa": (["m3.wav"], ["m3.alt\tCC BY 4.0"], False),
+        "outra_faixa_existe": (["m3.wav", "m3.alt.wav"],
+                               ["m3.alt.wav\tCC BY 4.0", "m3.alt\tCC BY 4.0"], False),
+        "outra_extensao": (["m3.wav"], ["m3.mp3\tCC BY 4.0"], False),
+    }
+    for nome, (faixas, linhas, fica) in casos.items():
+        musicas, kept, ruidos = _musica_com_faixas(tmp_path, nome, faixas, linhas)
+        esperado = sorted(["m0.wav", "m1.wav", "m2.wav"] + faixas) if fica else []
+        assert kept is fica and musicas == esperado and ruidos == 4, nome
+
+
+def test_registro_que_nomeia_mais_de_uma_faixa_nao_licencia_nenhuma(tmp_path):
+    # `m3` nomeia `m3.wav` e `m3.flac`; `m3.wav` nomeia `m3.wav` e, sem extensão, `m3.wav.flac`.
+    # Um registro assim não diz de que faixa é: as faixas que ele nomeia ficam sem licença
+    # verificável, mesmo com outro registro de cada uma, e a música toda cai. Os ruídos ficam.
+    casos = {
+        "mesmo_nome_sem_extensao": (["m3.wav", "m3.flac"], ["m3\tCC BY 4.0"], False),
+        "ambiguo_e_diferente": (["m3.wav", "m3.flac"],
+                                ["m3.wav\tCC BY 4.0", "m3.flac\tCC BY 4.0", "m3\tCC BY-NC 4.0"], False),
+        "nome_inteiro_e_sem_extensao": (["m3.wav", "m3.wav.flac"],
+                                        ["m3.wav\tCC BY 4.0", "m3.wav.flac\tCC BY 4.0"], False),
+        # O contraponto: cada registro nomeia uma faixa só, e as cinco ficam.
+        "um_por_faixa": (["m3.wav", "m3.flac"], ["m3.wav\tCC BY 4.0", "m3.flac\tCC BY 4.0"], True),
+        "um_por_faixa_sem_extensao": (["m3.wav", "m3.wav.flac"],
+                                      ["m3\tCC BY 4.0", "m3.wav.flac\tCC BY 4.0"], True),
+    }
+    for nome, (faixas, linhas, fica) in casos.items():
+        musicas, kept, ruidos = _musica_com_faixas(tmp_path, nome, faixas, linhas)
+        esperado = sorted(["m0.wav", "m1.wav", "m2.wav"] + faixas) if fica else []
+        assert kept is fica and musicas == esperado and ruidos == 4, nome
+
+
 def test_extracao_do_musan_guarda_o_license_sem_extensao_da_musica(monkeypatch, tmp_path):
     # O corpus tem um arquivo `LICENSE` (sem extensão) por subdiretório de música e ruído. A
     # extração descartava esses e aceitava um `speech/.../LICENSE.txt`, que não é da música.
