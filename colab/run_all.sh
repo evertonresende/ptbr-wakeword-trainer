@@ -78,8 +78,14 @@ rm -f stage.txt run_info.txt
 # sem um nome válido, o ONNX fica de fora.
 onnx=
 if [ -n "${WW_SAVE:-}" ] || [ -n "${WW_HEAD:-}" ]; then
-  onnx=$(python -I -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["name"])' "${WW_WORD:-words/jabuti.json}" 2>/dev/null) || onnx=
-  [[ $onnx =~ ^[a-z0-9_-]+$ ]] || onnx=
+  # A mesma regra do ww.py (`load_word`), no valor JSON: só texto de a-z, 0-9, `_` e `-`, inteiro (um número ou
+  # um fim de linha não viram nome de arquivo).
+  onnx=$(python -I -c 'import json, re, sys
+n = json.load(open(sys.argv[1], encoding="utf-8"))["name"]
+if not (isinstance(n, str) and re.fullmatch(r"[a-z0-9_-]+", n)):
+    sys.exit(1)
+print(n)' \
+    "${WW_WORD:-words/jabuti.json}" 2>/dev/null) || onnx=
 fi
 if [ -n "${WW_SAVE:-}" ]; then
   # O destino também recomeça: o que ele guardava da execução anterior (um test.tar e o .sha256 dele, um

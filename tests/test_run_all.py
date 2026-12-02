@@ -549,6 +549,36 @@ def test_o_destino_so_perde_os_nomes_que_o_script_publica_e_a_palavra_nao_vira_c
     assert open(os.path.join(destino, "modelo.onnx")).read() == "meu modelo"
 
 
+def test_nome_da_palavra_que_nao_e_texto_valido_nao_vira_nome_de_arquivo(tmp_path):
+    # `"name": 123` e `"name": "modelo\n"` o ww.py recusa. O script lê o nome antes dele, só com a biblioteca
+    # padrão: 123 virava "123", e o fim de linha de "modelo\n" era cortado pela substituição de comando. Com um
+    # ww.py que aceita tudo, nada disso chega a out/<nome>.onnx: o ONNX do usuário no destino fica como está.
+    meu = {"123.onnx": b"meu 123", "modelo.onnx": b"meu modelo"}
+    for nome, valido in ((123, False), ("modelo\n", False), ("modelo", True)):
+        base, destino = str(tmp_path / f"run-{nome!r}"), str(tmp_path / f"save-{nome!r}")
+        montar(base)
+        escrever(os.path.join(base, "ww.py"), "import sys\nsys.exit(0)\n")  # aceita qualquer palavra
+        with open(os.path.join(base, "words", "outra.json"), "w", encoding="utf-8") as f:
+            json.dump({"name": nome, "positives": ["x"], "hard_negatives": ["y"]}, f)
+        os.makedirs(os.path.join(base, "out"))
+        for n in ("123.onnx", "modelo.onnx"):  # de uma execução anterior: o run não os escreveu
+            escrever(os.path.join(base, "out", n), "de antes " + n)
+        os.makedirs(destino)
+        for n, d in meu.items():
+            with open(os.path.join(destino, n), "wb") as f:
+                f.write(d)
+        r = rodar(base, save=destino, word="words/outra.json")
+        assert r.returncode == 0, (nome, r.stderr)
+        for n, d in meu.items():
+            if valido and n == "modelo.onnx":
+                continue
+            assert open(os.path.join(destino, n), "rb").read() == d, (nome, n)
+        if valido:  # o controle: com um nome válido, o script publica o out/<nome>.onnx
+            assert open(os.path.join(destino, "modelo.onnx"), "rb").read() == b"de antes modelo.onnx"
+        else:
+            assert not any(b"de antes" in open(os.path.join(destino, n), "rb").read() for n in lista(destino)), nome
+
+
 # ---------------------------------------------------------------- caches, dev-only, fixture, cabeça (T22)
 def etapas(base):
     # as etapas do ww.py, sem as consultas `cache ...` do próprio script
