@@ -801,8 +801,8 @@ def _interrompe_logo_depois_do_manifesto(monkeypatch):
 
 def test_interrupcao_depois_da_troca_do_manifesto_nao_apaga_a_geracao_publicada(monkeypatch, tmp_path):
     # Quando a troca conclui e o Ctrl-C chega antes de o `os.replace` voltar, o manifesto em disco
-    # já nomeia a geração nova: a limpeza da exceção tem que ler esse manifesto e deixar os
-    # arquivos que ele cita. Apagá-los deixava um manifesto sem nenhum shard acessível.
+    # já nomeia a geração nova. Nenhum caminho de falha apaga arquivo, então os shards que ele
+    # cita ficam; apagá-los deixaria um manifesto sem nenhum shard acessível.
     x = _sample_audio()
     eventos = _sample_eventos("voz")
     for caso in ("primeira", "republicacao"):
