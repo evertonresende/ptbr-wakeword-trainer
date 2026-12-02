@@ -558,9 +558,11 @@ def _musan_record(line):
 
 
 def _musan_license_map():
-    """Licença por arquivo, lida das notas do arquivo; vazio = não deu para ler.
+    """Licença por faixa, lida das notas do arquivo; vazio = não deu para ler.
 
-    A chave do registro é o nome do arquivo, com ou sem extensão, ou o caminho dele.
+    A chave é o nome da faixa sem pasta e sem extensão: `music/m0.wav`, `m0.wav` e `m0` são a
+    mesma faixa. Dois registros da mesma faixa com licenças diferentes deixam a faixa sem
+    licença verificável (""): nenhum vale mais que o outro, e a ordem das notas não decide.
     """
     out = {}
     for note in _musan_notes():
@@ -573,10 +575,10 @@ def _musan_license_map():
             rec = _musan_record(line)
             if rec is None:
                 continue
-            name, lic = rec
-            base = os.path.basename(name)
-            for key in (name, base, os.path.splitext(base)[0]):
-                out.setdefault(key, lic)
+            key, lic = os.path.splitext(os.path.basename(rec[0]))[0], rec[1]
+            if key in out and _musan_license_id(out[key]) != _musan_license_id(lic):
+                lic = ""
+            out[key] = lic
     return out
 
 
@@ -584,9 +586,9 @@ def _musan_files():
     """(músicas com licença lida e permitida, ruídos, música foi mantida?).
 
     A licença é lida por arquivo nas notas do próprio MUSAN. Uma licença legível e proibida
-    (NC, ND) tira só aquela faixa; uma faixa **sem** licença verificável (sem registro, ou com
-    um identificador que não é uma licença conhecida) tira a música inteira, porque ela não
-    pode ser classificada (protocolo v2).
+    (NC, ND) tira só aquela faixa; uma faixa **sem** licença verificável (sem registro, com
+    registros de licenças diferentes, ou com um identificador que não é uma licença conhecida)
+    tira a música inteira, porque ela não pode ser classificada (protocolo v2).
     """
     music_dir, noise_dir = _musan_dirs()
     music = _audio_in(music_dir)
@@ -596,10 +598,7 @@ def _musan_files():
     lic = _musan_license_map()
     kept = []
     for f in music:
-        name = os.path.basename(f)
-        val = lic.get(name)
-        if val is None:
-            val = lic.get(os.path.splitext(name)[0])
+        val = lic.get(os.path.splitext(os.path.basename(f))[0])
         if val is None or _musan_license_id(val) is None:
             return [], noise, False  # uma música sem licença verificável derruba a música toda
         if not _musan_license_ok(val):

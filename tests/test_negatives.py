@@ -345,6 +345,22 @@ def test_coluna_vazia_conta_na_forma_do_registro(tmp_path):
     assert kept is True and len(music) == 4 and len(noise) == 4
 
 
+def test_registros_da_mesma_faixa_com_licencas_diferentes_nao_sao_verificaveis(tmp_path):
+    # Duas notas podem ter registro da mesma faixa. Com licenças diferentes, nenhuma vale mais que
+    # a outra (antes valia a primeira lida, pela ordem dos nomes das notas): a faixa fica sem
+    # licença verificável e a música inteira cai. A mesma licença escrita de outro jeito não é
+    # conflito, e o nome com pasta, sem pasta ou sem extensão é a mesma faixa.
+    casos = {"diferentes": ("m1.wav\tCC BY-NC 4.0\n", False), "iguais": ("m1\tcc-by 4.0\n", True)}
+    for nome, (linha, fica) in casos.items():
+        base = str(tmp_path / nome)
+        musan = _musan_tree(base, {f"music/m{i}.wav": "CC BY 4.0" for i in range(4)})
+        with open(os.path.join(musan, "music", "LICENSE"), "w", encoding="utf-8") as f:
+            f.write(linha)
+        with _Root(base, _fake_seconds):
+            music, noise, kept = ww._musan_files()
+        assert kept is fica and len(music) == (4 if fica else 0) and len(noise) == 4, nome
+
+
 def test_registro_pela_chave_sem_extensao(tmp_path):
     # A chave do registro pode ser o nome sem extensão.
     base = str(tmp_path)
