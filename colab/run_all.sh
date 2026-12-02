@@ -4,13 +4,17 @@
 # Uma célula que estoura o tempo não mata o treino. Progresso em stage.txt; log por etapa em *.log.
 # GEN_PARTS = processos de TTS em paralelo na mesma GPU (padrão 3).
 # WW_SMALL=1 = versão pequena: --small em toda chamada do ww.py (o work/ fica marcado como small).
-# WW_SAVE=<pasta> = copia para lá o que sobrevive ao runtime, no fim e também quando o run falha. Só o que este run
-#   escreveu: o destino perde, no começo, o que a execução anterior deixou com os nomes do script. Nunca pode
-#   ser a pasta de WW_CACHE, WW_TEST_CACHE ou WW_HEAD (recusa logo no começo, sem tocar nela).
+# WW_SAVE=<pasta> = copia para lá o que sobrevive ao runtime, no fim e também quando o run falha. Só o que o script
+#   registrou que este run escreveu (o log de cada etapa que começou e os arquivos de out/ de cada etapa que
+#   terminou bem), qualquer que seja a data dos arquivos. No começo o destino perde, um por um, os nomes que o
+#   script escreve; o resto da pasta fica como está. Nunca pode ser a pasta de WW_CACHE, WW_TEST_CACHE ou WW_HEAD,
+#   e a pasta da execução também não pode ser qualquer destas, nem estar dentro de qualquer destas, nem ser o
+#   próprio WW_SAVE (recusa antes de qualquer escrita ou remoção).
 #   Também empacota work/ em $WW_SAVE/work.tar (depois do feats e do eval) e, na execução completa, os
 #   artefatos oficiais do teste em $WW_SAVE/test.tar, cada um com o .sha256 ao lado.
 # WW_DEV_ONLY=1 = --dev-only em toda chamada do ww.py: sem caminho de teste (sem sample, sem test.tar).
-# WW_CACHE=<pasta de save de um run anterior> = desempacota o work.tar dela em work/ antes do data.
+# WW_CACHE=<pasta de save de um run anterior> = desempacota o work.tar dela em work/ antes do data, depois de conferir
+#   o conteúdo dele contra o report.json dessa pasta (a lista de shards de cada split, na ordem, e o sha256 de cada um).
 # WW_TEST_CACHE=<pasta de save da R0> = desempacota o test.tar dela (não vale com WW_SMALL nem WW_DEV_ONLY).
 # WW_HEAD=<pasta de save do run escolhido> = copia head.pt e o ONNX dela para out/ e pula o train.
 set -e
