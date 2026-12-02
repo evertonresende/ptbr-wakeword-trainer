@@ -720,6 +720,23 @@ def test_cache_de_nomes_numerados_segue_legivel_e_sobrevive_a_falha(monkeypatch,
     assert ww.stream_shard_files("val") == antigos and _sha_de(antigos) == hashes
 
 
+def test_sobras_saem_antes_de_gravar_mesmo_se_a_publicacao_nova_falha(monkeypatch, tmp_path):
+    # Os shards de uma execução morta ocupam o disco do runtime: a limpeza vem antes de a nova
+    # gravar, não só depois de ela dar certo. O cache publicado antes não é uma sobra.
+    base = str(tmp_path)
+    a = _publica(monkeypatch, base, "val", np.full(50 * ww.SR, 1, np.int16))
+    work = os.path.join(base, "work")
+    sobras = ["stream_val_0.tmp99999.npz", "stream_val_deadbeef_0.npz", "stream_val_deadbeef_0.npz.emb.npz"]
+    for nome in sobras:
+        open(os.path.join(work, nome), "wb").write(b"x")
+
+    def falha(shards, **kw):
+        raise RuntimeError("falha de propósito")
+    with pytest.raises(RuntimeError):
+        _publica(monkeypatch, base, "val", np.zeros(70 * ww.SR, np.int16), emb=falha)
+    assert sorted(os.listdir(work)) == sorted([os.path.basename(p) for p in a] + ["stream_val.json"])
+
+
 def test_sobras_de_outra_execucao_saem_na_proxima_publicacao(monkeypatch, tmp_path):
     # Um temporário com o PID de uma execução morta nunca é reutilizado: o nome dele não bate
     # com o da execução seguinte. A publicação limpa as sobras do split, e só dele.
