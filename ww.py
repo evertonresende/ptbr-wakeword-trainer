@@ -864,6 +864,14 @@ def splits_for(stage, small, dev_only):
     return ["val"] if dev_only else ["val", "test"]
 
 
+def clip_counts(split, small):
+    """`(positivas, parecidas, frases)` que o `gen` faz num split; o smoke usa um décimo, com piso."""
+    npos, nneg, nsent = COUNTS[split]
+    if small:
+        npos, nneg, nsent = max(npos // 10, 40), max(nneg // 10, 40), max(nsent // 10, 20)
+    return npos, nneg, nsent
+
+
 def shares(n, k):
     """n falas divididas por k falantes: os primeiros n % k ganham uma a mais."""
     base, extra = divmod(n, k)
@@ -970,8 +978,7 @@ def cmd_gen(small):
     for split, (npos, nneg, nsent) in COUNTS.items():
         if split not in splits_for("gen", small, DEV_ONLY):
             continue
-        if small:
-            npos, nneg, nsent = max(npos // 10, 40), max(nneg // 10, 40), max(nsent // 10, 20)
+        npos, nneg, nsent = clip_counts(split, small)
         for kind, texts, n in zip(kinds, (POS_TEXTS, HARD_NEG_TEXTS, sentences(split)), (npos, nneg, nsent)):
             fn = path("work", f"clips_{kind}_{split}.npz")
             if PART:
@@ -985,6 +992,7 @@ def cmd_gen(small):
             t0 = time.time()
             clips, who, said = synth_all(split, texts, n, rng, engines)
             save_clips(fn, clips, who, said)
+            record_files([os.path.basename(fn)], small)
             p(f"{split} {kind}: {len(clips)} falas, {len(set(who))} falantes, {time.time() - t0:.0f}s")
 
 
@@ -1155,6 +1163,7 @@ def cmd_feats(small, only=None):
         if not os.path.exists(f):
             t0 = time.time()
             np.save(f, fn().astype(np.float16))
+            record_files([os.path.basename(f)], small)
             p(f"feats {name}: {np.load(f, mmap_mode='r').shape} em {time.time() - t0:.0f}s")
 
     def speech():
@@ -1809,7 +1818,7 @@ def streams(small, splits=("val", "test"), with_x=False):
         if not stream_shard_files(split) and not os.path.exists(path("work", f"stream_{split}.npz")):
             x, events, texts, sources = build_stream_ex(split, small,
                                                         np.random.default_rng({"val": 11, "test": 13, "fixture": 17}[split]))
-            write_stream_shards(split, x, events, texts, sources, small)
+            record_stream(split, write_stream_shards(split, x, events, texts, sources, small), small)
             p(f"stream {split}: {len(x) / SR / 3600:.2f} h, {len(events)} falas")
             del x
         out[split] = load_stream(split, with_x=with_x)
@@ -1991,6 +2000,184 @@ def cmd_real(folder):
         print(f"{os.path.basename(f)}: {len(triggers(sc, times, thr, patience=pat))} disparos (nota máx {sc.max():.2f}, {len(x) / SR:.0f}s)")
 
 
+# ---------------------------------------------------------------- proveniência dos arquivos de work/
+PROV_FILE = "provenance.json"
+_TEST_ARTIFACT = re.compile(r"^(clips_[a-z]+_test|stream_test)")
+_CLIPS = re.compile(r"^clips_(pos|neg|sent)_(train|val)(\.p\d+of\d+)?\.npz$")
+_DEV_STREAM = re.compile(r"^stream_(val|fixture)(\.json|_[0-9a-f]+_\d+\.npz)$")
+_DEV_EXTRA = re.compile(r"^stream_(val|fixture)_extra_\d+\.npz$")
+_ARTIFACT = re.compile(r"^(clips_.+\.npz|feat_.+\.npy|stream_.+)$")
+
+
+def is_test_artifact(name):
+    """Os artefatos oficiais do teste (protocolo): clipes, stream base (shards, manifesto, o `.npz` da
+    v1, temporários) e streams suplementares. Um critério só para empacotar, barrar e isentar do drop."""
+    return bool(_TEST_ARTIFACT.match(os.path.basename(name)))
+
+
+def _files_sha(pattern, skip=()):
+    names = sorted(os.path.basename(f) for f in glob.glob(path("work", pattern)))
+    return {n: sha256_file(path("work", n)) for n in names if not any(k in n for k in skip)}
+
+
+def _dev_clips():
+    """Os clipes do dev de que o stream base é feito; um `_clone` nunca entra (tabela da T22)."""
+    out = {}
+    for kind in ("pos", "neg", "sent"):
+        out.update(_files_sha(f"clips_{kind}_val*.npz", skip=("_clone",)))
+    return out
+
+
+def provenance_values(name, small):
+    """Os valores de que o arquivo `name` de work/ é feito (tabela da T22), ou `None` sem regra."""
+    sp = load_split() or {}
+    readers = sp.get("train_readers")
+    m = _CLIPS.match(name)
+    if m:
+        n = dict(zip(("pos", "neg", "sent"), clip_counts(m.group(2), small)))[m.group(1)]
+        return {"voices": [f"{k}:{v}" for k, v in speakers(m.group(2))], "n": n}
+    if name == "feat_speech.npy":
+        return {"train_readers": readers, "mls_train_files": os.environ.get("WW_MLS_TRAIN_FILES", "")}
+    if name in ("feat_pos.npy", "feat_neg.npy"):
+        return {"clips": _files_sha(f"clips_{name[5:8]}_train*.npz"), "train_readers": readers,
+                "end_jitter": os.environ.get("WW_END_JITTER", "")}
+    if name == "feat_sent.npy":
+        return {"clips": _files_sha("clips_sent_train*.npz")}
+    if name == "feat_noise.npy":
+        return {}
+    if name == "feat_musan.npy":
+        return {"musan": [sp.get(s, {}).get("musan") for s in ("val", "test")],
+                "musan_train": os.environ.get("WW_MUSAN_TRAIN", "")}
+    if name == "feat_mined.npy":
+        head = os.environ.get("WW_MINE_HEAD", "")
+        return {"mine_head": sha256_file(head) if head and os.path.exists(head) else head}
+    if _DEV_STREAM.match(name):
+        return {"dev": sp.get("val"), "clips": _dev_clips()}
+    if _DEV_EXTRA.match(name):
+        return {"clones": _files_sha(f"clips_*_{name.split('_')[1]}_clone*.npz")}
+    return None
+
+
+def provenance_from(name):
+    """Os arquivos de work/ de que `name` é feito: se algum cair, ele cai junto."""
+    if name in ("feat_pos.npy", "feat_neg.npy"):
+        return sorted(_files_sha(f"clips_{name[5:8]}_train*.npz"))
+    if name == "feat_sent.npy":
+        return sorted(_files_sha("clips_sent_train*.npz"))
+    if name == "feat_mined.npy":
+        return [f for f in ("feat_speech.npy", "feat_sent.npy", "feat_noise.npy", "feat_musan.npy")
+                if os.path.exists(path("work", f))]
+    if _DEV_STREAM.match(name):
+        return sorted(_dev_clips())
+    return []
+
+
+def _read_prov(fn):
+    try:
+        with open(fn, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _update_prov(mutate):
+    """Lê, muda e troca `work/provenance.json` sob trava: os `gen --part` gravam juntos.
+
+    A trava é um `flock` na própria pasta, e assim work/ não ganha arquivo extra.
+    """
+    import fcntl
+    os.makedirs(path("work"), exist_ok=True)
+    fd = os.open(path("work"), os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        fn = path("work", PROV_FILE)
+        rec = {k: v for k, v in _read_prov(fn).items() if os.path.exists(path("work", k))}
+        mutate(rec)
+        tmp = f"{fn}.tmp{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(rec, f, indent=1, sort_keys=True)
+        os.replace(tmp, fn)
+    finally:
+        os.close(fd)
+
+
+def record_provenance(names, values, built_from=()):
+    """Anota, para cada arquivo de `names`, os valores de que ele é feito e o sha256 dele.
+
+    Artefato oficial do teste não ganha registro: ele vai para o `test.tar`, e quem o restaura
+    confere o sha256 do `report.json` da R0, não estes registros.
+    """
+    def mutate(rec):
+        for n in names:
+            if not is_test_artifact(n):
+                rec[n] = {"values": values, "sha256": sha256_file(path("work", n)), "from": sorted(built_from)}
+    _update_prov(mutate)
+
+
+def record_files(names, small):
+    for n in names:
+        vals = provenance_values(n, small)
+        if vals is not None:
+            record_provenance([n], vals, provenance_from(n))
+
+
+def record_stream(split, files, small):
+    """Registra o manifesto e os shards que `write_stream_shards` acabou de publicar.
+
+    O registro vem depois da publicação: se ela cair no meio, ficam os arquivos sem registro,
+    e o `drop` do próximo cache os apaga. O teste não tem registro (`record_provenance`).
+    """
+    man = os.path.basename(stream_manifest_path(split))
+    vals = provenance_values(man, small)
+    if vals is not None:
+        record_provenance([os.path.basename(f) for f in files] + [man], vals, provenance_from(man))
+
+
+def stale_files(records, present, expected, sha_of, groups=()):
+    """Os arquivos de `present` que o cache não pode reaproveitar, por esta ordem de razões:
+
+    sem registro, valores diferentes dos desta execução, sha256 diferente do registrado, e tudo
+    o que foi feito de um arquivo que caiu (`from`). Um stream cai inteiro: o manifesto e os
+    shards que ele cita formam um grupo.
+    """
+    drop = set()
+    for n in present:
+        rec = records.get(n)
+        vals = expected(n)
+        if rec is None or vals is None or rec["values"] != vals or rec["sha256"] != sha_of(n):
+            drop.add(n)
+    while True:
+        antes = len(drop)
+        for g in groups:
+            if drop & set(g):
+                drop |= set(g)
+        for n in present:
+            if n not in drop and set(records.get(n, {}).get("from", ())) & drop:
+                drop.add(n)
+        if len(drop) == antes:
+            return sorted(drop)
+
+
+def cmd_drop(small):
+    """Apaga de work/ o que o cache restaurado não pode dar a esta execução; imprime `cache_drop: <nomes>`.
+
+    Roda depois do `data` (que regrava o split e a lista de leitores) e antes do `gen`. O `gen` e o
+    `feats` já pulam o que existe, então refazem só o que caiu. Artefatos do teste ficam de fora:
+    quem os restaura confere o sha256 contra o `report.json` da R0.
+    """
+    os.makedirs(path("work"), exist_ok=True)
+    present = sorted(n for n in os.listdir(path("work")) if _ARTIFACT.match(n) and not is_test_artifact(n))
+    groups = [[n] + [x for x in _manifest_names(n[len("stream_"):-len(".json")]) if x in present]
+              for n in present if re.match(r"^stream_[a-z]+\.json$", n)]
+    drop = stale_files(_read_prov(path("work", PROV_FILE)), present, lambda n: provenance_values(n, small),
+                       lambda n: sha256_file(path("work", n)), groups)
+    for n in drop:
+        os.remove(path("work", n))
+    _update_prov(lambda rec: [rec.pop(n, None) for n in drop])
+    print("cache_drop: " + " ".join(drop))
+    return drop
+
+
 # ---------------------------------------------------------------- stamp
 def check_stamp(word, small, stamp=None):
     """Registra em `work/stamp.json` qual palavra e qual `--small` fizeram este work/.
@@ -2016,7 +2203,7 @@ def check_stamp(word, small, stamp=None):
 def main(argv=None):
     global PART, DEV_ONLY
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["data", "gen", "feats", "train", "eval", "all", "real"])
+    ap.add_argument("cmd", choices=["data", "gen", "feats", "train", "eval", "all", "real", "drop"])
     ap.add_argument("arg", nargs="?")
     ap.add_argument("--small", action="store_true")
     ap.add_argument("--dev-only", action="store_true",
@@ -2038,7 +2225,7 @@ def main(argv=None):
         if c == "feats":
             cmd_feats(a.small, a.only.split(",") if a.only else None)
             continue
-        {"data": cmd_data, "gen": cmd_gen, "train": cmd_train, "eval": cmd_eval}[c](a.small)
+        {"data": cmd_data, "gen": cmd_gen, "train": cmd_train, "eval": cmd_eval, "drop": cmd_drop}[c](a.small)
 
 
 if __name__ == "__main__":
