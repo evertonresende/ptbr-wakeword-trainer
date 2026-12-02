@@ -129,7 +129,7 @@ def montar_artefatos(base):
         escrever(os.path.join(base, "models", nome), "x")
 
 
-def rodar(base, small=False, fail=None, save=None, mtime=None, **extra):
+def rodar(base, small=False, fail=None, save=None, mtime=None, gen_parts=None, **extra):
     """`extra` leva as outras variáveis do script: dev_only=True, cache=<pasta>, test_cache=<pasta>, head=<pasta>.
     `mtime` é a data que o python falso dá ao que escreve em out/ (ver STUB_MTIME)."""
     env = dict(os.environ)
@@ -148,6 +148,8 @@ def rodar(base, small=False, fail=None, save=None, mtime=None, **extra):
         env["WW_FAIL"] = fail
     if save:
         env["WW_SAVE"] = save
+    if gen_parts:
+        env["GEN_PARTS"] = str(gen_parts)
     for nome, valor in extra.items():
         if valor:
             env["WW_" + nome.upper()] = "1" if valor is True else valor
@@ -383,14 +385,18 @@ def test_ww_save_copia_apos_falha(tmp_path):
         assert "FAILED" in f.read()
 
 
-# O que o usuário guarda na pasta do WW_SAVE, com nomes que um glob confundiria com os do script
-# (`*.log`, `*.onnx`, `*.tmp`, `gen*.log`): nada disso é do script, e o run nunca os toca.
+# O que o usuário guarda na pasta do WW_SAVE, com nomes que um glob ou uma regra de nome confundiria com os do
+# script (`*.log`, `*.onnx`, `*.tmp`, `gen*.log`, `gen007.log`, `123.onnx`): nada disso é do script, e o run nunca os toca.
 DO_USUARIO = {"notas.txt": b"meu", "manual.tmp": b"meu manual", "analise.log": b"meu log", "modelo.onnx": b"meu modelo",
-              "gen_notas.log": b"meu gen", "genes.log": b"meus genes"}
+              "gen_notas.log": b"meu gen", "genes.log": b"meus genes", "gen007.log": b"meu gen 7", "123.onnx": b"meu 123"}
+# O que uma publicação anterior deixa no destino: com isto (ou com qualquer um dos quatro primeiros) o run recusa.
+DA_PUBLICACAO = ("stage.txt", "run_info.txt", "work.tar", "test.tar", "report.json", "head.pt", "jabuti.onnx", "gen0.log",
+                 "work.tar.tmp", "check.wav")
 
 
 def antigos(base, destino):
-    """O que a execução anterior deixou: em out/ e nos logs do diretório de trabalho (envelhecidos), e no destino."""
+    """O que a execução anterior deixou na pasta de trabalho (out/ e os logs, envelhecidos) e o que o usuário
+    guarda no destino, que é novo: o destino nunca tem a saída de outra publicação."""
     os.makedirs(os.path.join(base, "out"), exist_ok=True)
     velhos = [os.path.join(base, "out", n) for n in ("report.json", "val_pick.json", "head.pt", "jabuti.onnx", "check.wav")]
     velhos += [os.path.join(base, n) for n in ("train.log", "sample.log", "drop.log")]
@@ -399,11 +405,6 @@ def antigos(base, destino):
     envelhecer(*velhos)
     escrever(os.path.join(base, "stage.txt"), "00:00:00 ALLDONE OLD\n")
     os.makedirs(destino, exist_ok=True)
-    # os nomes do script, incluindo o gen de execução com mais partes e os temporários do pack
-    for n in ("report.json", "val_pick.json", "head.pt", "jabuti.onnx", "check.wav", "test.tar", "test.tar.sha256",
-              "work.tar", "work.tar.sha256", "work.tar.tmp", "test.tar.tmp", "setup.log", "data.log", "drop.log",
-              "gen0.log", "gen7.log", "feats.log", "train.log", "eval.log", "sample.log", "stage.txt", "run_info.txt"):
-        escrever(os.path.join(destino, n), "OLD " + n)
     for n, dados in DO_USUARIO.items():
         with open(os.path.join(destino, n), "wb") as f:
             f.write(dados)
@@ -535,7 +536,7 @@ def test_recusa_antes_do_data_nao_publica_saida_de_execucao_anterior(tmp_path):
         assert "stage.txt" in nomes and "notas.txt" in nomes, caso
 
 
-def test_o_destino_so_perde_os_nomes_que_o_script_publica_e_a_palavra_nao_vira_caminho(tmp_path):
+def test_a_palavra_nao_vira_caminho_e_o_destino_nao_perde_nada(tmp_path):
     # O nome do ONNX vem do JSON da palavra: um nome com `/` não pode apontar para fora do destino.
     base, destino = str(tmp_path / "run"), str(tmp_path / "save")
     montar(base)
@@ -547,6 +548,91 @@ def test_o_destino_so_perde_os_nomes_que_o_script_publica_e_a_palavra_nao_vira_c
     rodar(base, save=destino, word="words/estranha.json")  # o ww.py de verdade recusa o nome; o script, antes, não o usa
     assert open(str(tmp_path / "fora.onnx")).read() == "de fora"
     assert open(os.path.join(destino, "modelo.onnx")).read() == "meu modelo"
+
+
+def test_destino_com_a_saida_de_uma_publicacao_anterior_e_recusado_sem_tocar_em_nada(tmp_path):
+    # O destino de cada run é novo. Com qualquer sinal de uma publicação anterior, o run recusa antes de escrever
+    # ou remover: o destino fica byte a byte como estava (os arquivos do usuário e os da publicação), o python não
+    # roda, e o motivo sai com FAILED no stderr e no stage.txt da pasta da execução.
+    for marca in ("stage.txt", "run_info.txt", "work.tar", "test.tar"):
+        base, destino = str(tmp_path / f"run-{marca}"), str(tmp_path / f"save-{marca}")
+        montar(base)
+        os.makedirs(destino)
+        for n, d in DO_USUARIO.items():
+            with open(os.path.join(destino, n), "wb") as f:
+                f.write(d)
+        for n in DA_PUBLICACAO if marca == "stage.txt" else (marca,):
+            escrever(os.path.join(destino, n), "da publicação anterior " + n)
+        antes = arvore(destino)
+        r = rodar(base, save=destino)
+        assert r.returncode != 0 and "FAILED" in r.stderr and marca in r.stderr, (marca, r.stderr)
+        assert any("FAILED" in l for l in stages(base)), marca
+        assert chamadas(base) == [] and not os.path.exists(os.path.join(base, "setup.log")), marca
+        assert arvore(destino) == antes, marca
+
+
+def test_duas_execucoes_no_mesmo_destino_a_segunda_e_recusada_e_a_primeira_fica(tmp_path):
+    # Palavras diferentes no mesmo destino deixavam os dois ONNX ao lado do relatório novo, e um nome inválido
+    # deixava o ONNX anterior: a segunda execução, com qualquer palavra, nem começa.
+    base, destino = str(tmp_path / "run"), str(tmp_path / "save")
+    montar(base)
+    for nome in ("outra", "../fora"):
+        with open(os.path.join(base, "words", f"{os.path.basename(nome)}.json"), "w", encoding="utf-8") as f:
+            json.dump({"name": nome, "positives": ["x"], "hard_negatives": ["y"]}, f)
+    os.makedirs(destino)
+    with open(os.path.join(destino, "modelo.onnx"), "wb") as f:
+        f.write(b"meu modelo")  # um ONNX avulso do usuário
+    r = rodar(base, save=destino)
+    assert r.returncode == 0 and stages(base)[-1].endswith("ALLDONE"), r.stderr
+    depois_da_primeira = arvore(destino)
+    assert {"jabuti.onnx", "modelo.onnx", "report.json", "stage.txt"} <= set(depois_da_primeira)
+    for palavra in (None, "words/outra.json", "words/fora.json"):
+        extra = {"word": palavra} if palavra else {}
+        base2 = str(tmp_path / f"run2-{os.path.basename(palavra or 'mesma')}")
+        montar(base2)
+        shutil.copy(os.path.join(base, "words", "outra.json"), os.path.join(base2, "words", "outra.json"))
+        shutil.copy(os.path.join(base, "words", "fora.json"), os.path.join(base2, "words", "fora.json"))
+        r = rodar(base2, save=destino, **extra)
+        assert r.returncode != 0 and "FAILED" in r.stderr, (palavra, r.stderr)
+        assert chamadas(base2) == [], palavra
+        assert arvore(destino) == depois_da_primeira, palavra  # o ONNX anterior e o avulso ficam, e nada entra
+
+
+def test_destino_que_nao_e_uma_pasta_usavel_e_recusado(tmp_path):
+    # Um arquivo, um link que aponta para o nada e uma pasta sem permissão: nada é criado, apagado ou escrito.
+    casos = {"arquivo": lambda d: escrever(d, "um arquivo"),
+             "link sem alvo": lambda d: os.symlink(str(tmp_path / "nao-existe"), d)}
+    if os.geteuid() != 0:  # o root atravessa a permissão
+        casos["pasta sem permissão"] = lambda d: (os.makedirs(d), os.chmod(d, 0o500))
+    for nome, fazer in casos.items():
+        base, destino = str(tmp_path / f"run-{nome}"), str(tmp_path / f"save-{nome}")
+        montar(base)
+        fazer(destino)
+        r = rodar(base, save=destino)
+        if os.path.isdir(destino) and not os.path.islink(destino):
+            os.chmod(destino, 0o700)
+        assert r.returncode != 0 and "FAILED" in r.stderr, (nome, r.stderr)
+        assert chamadas(base) == [], nome
+        assert not os.path.exists(str(tmp_path / "nao-existe")), nome
+        if nome == "arquivo":
+            assert open(destino).read() == "um arquivo"
+        if nome == "pasta sem permissão":
+            assert lista(destino) == []
+
+
+def test_os_gen_de_mais_partes_e_o_gen007_do_usuario_nao_se_confundem(tmp_path):
+    # O runner gera gen0.log a gen7.log com 8 partes (sem zero à esquerda). O `gen007.log` do usuário, o `123.onnx` e
+    # o `modelo.onnx` não são do script: depois do ALLDONE, de uma falha e de uma recusa ficam com os mesmos bytes.
+    for modo, extra in (("alldone", {}), ("falha", {"fail": "ww.py eval"}), ("recusa", {"test_cache": "/nao/existe"})):
+        base, destino = str(tmp_path / f"run-{modo}"), str(tmp_path / f"save-{modo}")
+        montar(base)
+        antigos(base, destino)
+        r = rodar(base, save=destino, gen_parts=8, **extra)
+        assert (r.returncode == 0) == (modo == "alldone"), (modo, r.stderr)
+        for n, d in DO_USUARIO.items():
+            assert open(os.path.join(destino, n), "rb").read() == d, (modo, n)
+        if modo != "recusa":
+            assert {f"gen{i}.log" for i in range(8)} <= set(lista(destino)), modo
 
 
 def test_nome_da_palavra_que_nao_e_texto_valido_nao_vira_nome_de_arquivo(tmp_path):

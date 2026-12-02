@@ -6,10 +6,11 @@
 # WW_SMALL=1 = versão pequena: --small em toda chamada do ww.py (o work/ fica marcado como small).
 # WW_SAVE=<pasta> = copia para lá o que sobrevive ao runtime, no fim e também quando o run falha. Só o que o script
 #   registrou que este run escreveu (o log de cada etapa que começou e os arquivos de out/ de cada etapa que
-#   terminou bem), qualquer que seja a data dos arquivos. No começo o destino perde, um por um, os nomes que o
-#   script escreve; o resto da pasta fica como está. Nunca pode ser a pasta de WW_CACHE, WW_TEST_CACHE ou WW_HEAD,
-#   e a pasta da execução também não pode ser qualquer destas, nem estar dentro de qualquer destas, nem ser o
-#   próprio WW_SAVE (recusa antes de qualquer escrita ou remoção).
+#   terminou bem), qualquer que seja a data dos arquivos. O destino é novo em cada run: se ele já tem a saída de uma
+#   publicação anterior (stage.txt, run_info.txt, work.tar ou test.tar), ou não é uma pasta, o run recusa. O script
+#   nunca apaga nada do destino, e o que o usuário guarda lá fica como está. Nunca pode ser a pasta de WW_CACHE,
+#   WW_TEST_CACHE ou WW_HEAD, e a pasta da execução também não pode ser qualquer destas, nem estar dentro de
+#   qualquer destas, nem ser o próprio WW_SAVE (recusa antes de qualquer escrita ou remoção).
 #   Também empacota work/ em $WW_SAVE/work.tar (depois do feats e do eval) e, na execução completa, os
 #   artefatos oficiais do teste em $WW_SAVE/test.tar, cada um com o .sha256 ao lado.
 # WW_DEV_ONLY=1 = --dev-only em toda chamada do ww.py: sem caminho de teste (sem sample, sem test.tar).
@@ -65,6 +66,20 @@ done
 if [ -z "$why" ] && [ -n "${WW_SAVE:-}" ] && same "$WW_SAVE" "$PWD"; then
   why="WW_SAVE é a pasta da execução"; here_ok=0
 fi
+# O destino de cada run é novo: uma pasta que não existe, ou que não tem a saída de uma publicação anterior (o
+# stage.txt, o run_info.txt e os dois tars são o que todo run publica primeiro ou sempre). O script não apaga
+# nada do destino, então a saída de dois runs nunca se mistura; o que o usuário guarda lá fica como está.
+if [ -z "$why" ] && [ -n "${WW_SAVE:-}" ]; then
+  if [ -e "$WW_SAVE" ] || [ -L "$WW_SAVE" ]; then
+    [ -d "$WW_SAVE" ] && [ -r "$WW_SAVE" ] && [ -w "$WW_SAVE" ] && [ -x "$WW_SAVE" ] ||
+      why="WW_SAVE existe e não é uma pasta que este run possa usar: $WW_SAVE"
+    for f in stage.txt run_info.txt work.tar test.tar; do
+      if [ -z "$why" ] && { [ -e "$WW_SAVE/$f" ] || [ -L "$WW_SAVE/$f" ]; }; then
+        why="WW_SAVE já tem a saída de uma execução anterior ($f): use outra pasta"
+      fi
+    done
+  fi
+fi
 if [ -n "$why" ]; then
   echo "FAILED ($why)" >&2
   if [ "$here_ok" = 1 ]; then rm -f stage.txt run_info.txt; st "FAILED ($why)"; fi
@@ -86,20 +101,6 @@ if not (isinstance(n, str) and re.fullmatch(r"[a-z0-9_-]+", n)):
     sys.exit(1)
 print(n)' \
     "${WW_WORD:-words/jabuti.json}" 2>/dev/null) || onnx=
-fi
-if [ -n "${WW_SAVE:-}" ]; then
-  # O destino também recomeça: o que ele guardava da execução anterior (um test.tar e o .sha256 dele, um
-  # check.wav, um report.json) não pode ficar ao lado do que este run publica. Só os nomes que o script
-  # escreve, um por um (o ONNX da palavra e os gen<i>.log, de quantas partes tenha tido a execução anterior):
-  # um `*.log`, `*.onnx` ou `*.tmp` do usuário na mesma pasta não é do script e fica como está.
-  for f in stage.txt run_info.txt work.tar work.tar.sha256 work.tar.tmp test.tar test.tar.sha256 test.tar.tmp \
-           report.json val_pick.json head.pt check.wav setup.log data.log drop.log feats.log train.log eval.log \
-           sample.log ${onnx:+"$onnx.onnx"}; do
-    rm -f "$WW_SAVE/$f" 2>/dev/null || true
-  done
-  for f in "$WW_SAVE"/gen*.log; do
-    if [[ ${f##*/} =~ ^gen[0-9]+\.log$ ]]; then rm -f "$f" 2>/dev/null || true; fi
-  done
 fi
 SMALL=()
 if [ "${WW_SMALL:-}" = "1" ]; then SMALL=(--small); fi
