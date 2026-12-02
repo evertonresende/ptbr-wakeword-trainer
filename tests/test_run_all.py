@@ -8,10 +8,15 @@ gravadas.
 
 Roda com `.venv/bin/python -m pytest -q tests/test_run_all.py` ou `python tests/test_run_all.py`.
 """
+import hashlib
+import io
+import json
 import os
 import shutil
 import socket
 import subprocess
+import sys
+import tarfile
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUN_ALL = os.path.join(RAIZ, "colab", "run_all.sh")
@@ -20,6 +25,14 @@ SHA_STUB = "0123456789abcdef0123456789abcdef01234567"
 
 PY_STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$STUB_RECORD"
+if [ "$1" = "ww.py" ]; then
+  # o que work/ e out/ tinham no momento de cada chamada, para os testes de cache
+  printf '%s: work=[%s] out=[%s]\\n' "$2" "$(ls work 2>/dev/null | tr '\\n' ' ')" "$(ls out 2>/dev/null | tr '\\n' ' ')" >> "$STUB_RECORD.snap"
+fi
+# `ww.py cache ...` decide o que cada tar leva e confere hashes: é a lógica de verdade, sobre a cópia do ww.py
+if [ "$1" = "ww.py" ] && [ "$2" = "cache" ]; then
+  exec "$REAL_PY" "$@"
+fi
 if [ -n "${WW_FAIL:-}" ] && [ "$*" = "$WW_FAIL" ]; then
   echo "stub falhou de propósito: $*" >&2
   exit 1
@@ -49,6 +62,9 @@ def montar(base):
     os.makedirs(os.path.join(base, "colab"))
     os.makedirs(os.path.join(base, "bin"))
     shutil.copy(RUN_ALL, os.path.join(base, "colab", "run_all.sh"))
+    # O `ww.py cache` roda de verdade (o ROOT dele é a pasta do arquivo): a cópia fica em `base`.
+    shutil.copy(os.path.join(RAIZ, "ww.py"), os.path.join(base, "ww.py"))
+    shutil.copytree(os.path.join(RAIZ, "words"), os.path.join(base, "words"))
     escrever(os.path.join(base, "colab", "setup.sh"), SETUP_STUB)
     escrever(os.path.join(base, "bin", "python"), PY_STUB)
     escrever(os.path.join(base, "bin", "git"), GIT_STUB)
@@ -88,11 +104,14 @@ def montar_artefatos(base):
         escrever(os.path.join(base, "models", nome), "x")
 
 
-def rodar(base, small=False, fail=None, save=None):
+def rodar(base, small=False, fail=None, save=None, **extra):
+    """`extra` leva as outras variáveis do script: dev_only=True, cache=<pasta>, test_cache=<pasta>, head=<pasta>."""
     env = dict(os.environ)
     env["PATH"] = os.path.join(base, "bin") + os.pathsep + env["PATH"]
     env["STUB_RECORD"] = os.path.join(base, "chamadas.txt")
-    for chave in ("WW_SMALL", "WW_FAIL", "GEN_PARTS", "WW_SAVE"):
+    env["REAL_PY"] = sys.executable
+    for chave in ("WW_SMALL", "WW_FAIL", "GEN_PARTS", "WW_SAVE", "WW_DEV_ONLY", "WW_CACHE", "WW_TEST_CACHE",
+                  "WW_HEAD", "WW_WORD"):
         env.pop(chave, None)
     if small:
         env["WW_SMALL"] = "1"
@@ -100,6 +119,9 @@ def rodar(base, small=False, fail=None, save=None):
         env["WW_FAIL"] = fail
     if save:
         env["WW_SAVE"] = save
+    for nome, valor in extra.items():
+        if valor:
+            env["WW_" + nome.upper()] = "1" if valor is True else valor
     return subprocess.run(
         ["bash", os.path.join(base, "colab", "run_all.sh")],
         cwd=base, env=env, capture_output=True, text=True,
@@ -324,6 +346,341 @@ def test_ww_save_copia_apos_falha(tmp_path):
     assert {"melspectrogram.onnx", "embedding_model.onnx"} <= nomes
     with open(os.path.join(destino, "stage.txt"), encoding="utf-8") as f:
         assert "FAILED" in f.read()
+
+
+# ---------------------------------------------------------------- caches, dev-only, fixture, cabeça (T22)
+def etapas(base):
+    # as etapas do ww.py, sem as consultas `cache ...` do próprio script
+    return [c[1] for c in chamadas(base) if c[1] != "cache"]
+
+
+def snapshots(base):
+    """`{etapa: [conteúdo de work/ e de out/ em cada chamada]}`, anotados pelo python falso."""
+    out = {}
+    with open(os.path.join(base, "chamadas.txt.snap"), encoding="utf-8") as f:
+        for linha in f:
+            etapa, resto = linha.rstrip("\n").split(": work=[", 1)
+            work, saida = resto.split("] out=[")
+            out.setdefault(etapa, []).append((work.split(), saida.rstrip("] ").split()))
+    return out
+
+
+def sha_de(dados):
+    return hashlib.sha256(dados).hexdigest()
+
+
+def fazer_tar(tar, arquivos):
+    """Um tar de nomes soltos (como o script empacota) e o .sha256 ao lado dele; devolve o sha256."""
+    with tarfile.open(tar, "w") as t:
+        for nome, dados in arquivos.items():
+            info = tarfile.TarInfo(nome)
+            info.size = len(dados)
+            t.addfile(info, io.BytesIO(dados))
+    with open(tar, "rb") as f:
+        sha = sha_de(f.read())
+    with open(tar + ".sha256", "w", encoding="utf-8") as f:
+        f.write(f"{sha}  {os.path.basename(tar)}\n")
+    return sha
+
+
+def membros(tar):
+    with tarfile.open(tar) as t:
+        return sorted(t.getnames())
+
+
+def stream_falso(split, geracao="aaaaaaaaaaaa", n=2):
+    """O manifesto e os `n` shards de um stream publicado, com bytes quaisquer."""
+    nomes = [f"stream_{split}_{geracao}_{i}.npz" for i in range(n)]
+    arq = {nome: f"{nome}".encode() for nome in nomes}
+    arq[f"stream_{split}.json"] = json.dumps(nomes).encode()
+    return arq
+
+
+def shards_de(arq):
+    return {n: sha_de(d) for n, d in arq.items() if n.endswith(".npz")}
+
+
+def relatorio(pasta, **chaves):
+    os.makedirs(pasta, exist_ok=True)
+    with open(os.path.join(pasta, "report.json"), "w", encoding="utf-8") as f:
+        json.dump(chaves, f, indent=1)
+
+
+def escrever_work(base, arquivos):
+    os.makedirs(os.path.join(base, "work"), exist_ok=True)
+    for nome, dados in arquivos.items():
+        with open(os.path.join(base, "work", nome), "wb") as f:
+            f.write(dados)
+
+
+def lista(pasta):
+    return sorted(os.listdir(pasta)) if os.path.isdir(pasta) else []
+
+
+def com_teste(base):
+    """Um work/ de um run completo: dev e teste publicados, a geração interrompida de cada um, e o resto."""
+    arq = {}
+    for split in ("val", "test"):
+        arq.update(stream_falso(split))
+        arq.update(stream_falso(split, "bbbbbbbbbbbb", 3))  # publicação interrompida: ninguém cita
+        arq.pop(f"stream_{split}.json")
+        arq.update(stream_falso(split))  # o manifesto cita a geração aaaa
+        arq[f"stream_{split}_aaaaaaaaaaaa_0.npz.emb.npz"] = b"sobra"
+        arq[f"stream_{split}.json.tmp123"] = b"[]"
+    arq.update({"clips_pos_val.npz": b"v", "clips_pos_test.npz": b"t", "clips_sent_test.p0of3.npz": b"t",
+                "feat_pos.npy": b"f", "stamp.json": b"{}", "split.json": b"{}", "provenance.json": b"{}"})
+    escrever_work(base, arq)
+    return arq
+
+
+DEV_ESPERADO = ["clips_pos_val.npz", "feat_pos.npy", "provenance.json", "split.json", "stamp.json",
+                "stream_val.json", "stream_val_aaaaaaaaaaaa_0.npz", "stream_val_aaaaaaaaaaaa_1.npz"]
+TESTE_ESPERADO = ["clips_pos_test.npz", "clips_sent_test.p0of3.npz", "stream_test.json",
+                  "stream_test_aaaaaaaaaaaa_0.npz", "stream_test_aaaaaaaaaaaa_1.npz"]
+
+
+def test_sem_flags_de_cache_o_run_info_so_ganha_as_linhas_none(tmp_path):
+    base = str(tmp_path)
+    montar(base)
+    r = rodar(base)
+    assert r.returncode == 0, r.stderr
+    linhas = run_info(base).splitlines()
+    assert "cache: none" in linhas and "test_cache: none" in linhas and "WW_DEV_ONLY: " in linhas
+    assert not [l for l in linhas if l.startswith(("cache_drop", "head:", "onnx:"))]
+    assert etapas(base) == ["data", "gen", "gen", "gen", "feats", "train", "eval"]
+    assert [c for c in chamadas(base) if c[1] == "cache"] == []  # sem WW_SAVE nem flag, sem consulta
+
+
+def test_wwcache_poe_o_work_de_volta_antes_do_gen_e_empacota_so_no_save_do_run(tmp_path):
+    base, origem, destino = (str(tmp_path / n) for n in ("run", "origem", "save"))
+    montar(base)
+    dev = stream_falso("val")
+    arq = dict(dev, **{"stamp.json": b'{"word": "x"}', "clips_pos_val.npz": b"c", "feat_pos.npy": b"f"})
+    os.makedirs(origem)
+    sha = fazer_tar(os.path.join(origem, "work.tar"), arq)
+    relatorio(origem, shards_sha256={"val": shards_de(dev)})
+    antes = {n: open(os.path.join(origem, n), "rb").read() for n in lista(origem)}
+    r = rodar(base, save=destino, cache=origem, dev_only=True)
+    assert r.returncode == 0, r.stderr
+    assert etapas(base) == ["data", "drop", "gen", "gen", "gen", "feats", "train", "eval"]
+    for _, (work, _) in enumerate(snapshots(base)["gen"]):
+        assert set(arq) <= set(work)  # o work/ restaurado já está lá antes do 1o gen
+    with open(os.path.join(base, "work", "stamp.json"), "rb") as f:
+        assert f.read() == b'{"word": "x"}'  # o stamp é o do cache, byte a byte
+    texto = run_info(base)
+    assert f"cache: restored {sha}" in texto and "test_cache: none" in texto and "cache_drop:" in texto
+    assert {n: open(os.path.join(origem, n), "rb").read() for n in lista(origem)} == antes  # a origem não mudou
+    assert membros(os.path.join(destino, "work.tar")) == sorted(arq)  # o pack é do run, na pasta dele
+    assert "test.tar" not in lista(destino)
+
+
+def test_wwsave_igual_a_pasta_restaurada_recusa(tmp_path):
+    base, origem = str(tmp_path / "run"), str(tmp_path / "origem")
+    montar(base)
+    os.makedirs(origem)
+    fazer_tar(os.path.join(origem, "work.tar"), {"stamp.json": b"{}"})
+    antes = {n: open(os.path.join(origem, n), "rb").read() for n in lista(origem)}
+    r = rodar(base, save=origem, cache=origem)
+    assert r.returncode != 0 and any("FAILED" in l for l in stages(base))
+    # a pasta restaurada fica como estava: nem o save() dos logs mexe nela
+    assert {n: open(os.path.join(origem, n), "rb").read() for n in lista(origem)} == antes
+    assert chamadas(base) == []
+
+
+def test_work_tar_com_nome_de_teste_para_antes_de_extrair_em_todos_os_modos(tmp_path):
+    for i, (small, dev) in enumerate(((False, False), (True, False), (False, True), (True, True))):
+        base, origem, destino = (str(tmp_path / f"{n}{i}") for n in ("run", "origem", "save"))
+        montar(base)
+        os.makedirs(origem)
+        fazer_tar(os.path.join(origem, "work.tar"), {"stamp.json": b"{}", "clips_pos_val.npz": b"c",
+                                                     "stream_test_aaaaaaaaaaaa_0.npz": b"t"})
+        r = rodar(base, small=small, save=destino, cache=origem, dev_only=dev)
+        assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), (small, dev)
+        assert "data" not in etapas(base), (small, dev)  # nada rodou depois da recusa
+        assert lista(os.path.join(base, "work")) == [], (small, dev)  # nada foi extraído
+        assert not [n for n in lista(destino) if "test" in n or n.endswith(".tar")], (small, dev)
+
+
+def test_wwtestcache_com_small_ou_dev_only_falha_antes_de_desempacotar(tmp_path):
+    for i, (small, dev) in enumerate(((True, False), (False, True), (True, True))):
+        base, r0 = str(tmp_path / f"run{i}"), str(tmp_path / f"r0{i}")
+        montar(base)
+        os.makedirs(r0)
+        fazer_tar(os.path.join(r0, "test.tar"), {n: b"t" for n in TESTE_ESPERADO})
+        r = rodar(base, small=small, test_cache=r0, dev_only=dev)
+        assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), (small, dev)
+        assert chamadas(base) == [] and lista(os.path.join(base, "work")) == [], (small, dev)
+
+
+def test_execucao_completa_empacota_o_dev_no_work_tar_e_o_teste_no_test_tar(tmp_path):
+    # A publicação interrompida de cada split deixou geração sem referência, `.emb.npz` e o
+    # temporário do manifesto: nada disso entra nos dois tars, e cada tar tem só o que é dele.
+    base, destino = str(tmp_path / "run"), str(tmp_path / "save")
+    montar(base)
+    com_teste(base)
+    r = rodar(base, save=destino)
+    assert r.returncode == 0, r.stderr
+    assert membros(os.path.join(destino, "work.tar")) == DEV_ESPERADO
+    assert membros(os.path.join(destino, "test.tar")) == TESTE_ESPERADO
+    for tar in ("work.tar", "test.tar"):
+        with open(os.path.join(destino, tar), "rb") as f:
+            assert open(os.path.join(destino, tar + ".sha256")).read().split()[0] == sha_de(f.read())
+    assert not [n for n in lista(destino) if n.endswith(".tmp")]
+    assert stages(base)[-1].endswith("ALLDONE")
+
+
+def test_sample_que_falha_nao_perde_o_pack_do_fim(tmp_path):
+    # O pack do fim vem logo depois do eval: o sample só lê o shard 0, e o cache já está guardado.
+    base, destino = str(tmp_path / "run"), str(tmp_path / "save")
+    montar(base)
+    escrever_work(base, stream_falso("val"))
+    r = rodar(base, save=destino, fail="export_tflite.py sample out/check.wav")
+    assert r.returncode != 0 and any("FAILED" in l for l in stages(base))
+    assert membros(os.path.join(destino, "work.tar")) == sorted(stream_falso("val"))
+    assert "sample" in [c[1] for c in todas_chamadas(base) if len(c) > 1]
+
+
+def test_cache_v1_de_arquivo_unico_vai_para_o_tar_certo(tmp_path):
+    base, destino = str(tmp_path / "run"), str(tmp_path / "save")
+    montar(base)
+    escrever_work(base, {"stream_val.npz": b"v1", "stream_test.npz": b"v1t", "feat_pos.npy": b"f"})
+    r = rodar(base, save=destino)
+    assert r.returncode == 0, r.stderr
+    assert membros(os.path.join(destino, "work.tar")) == ["feat_pos.npy", "stream_val.npz"]
+    assert membros(os.path.join(destino, "test.tar")) == ["stream_test.npz"]
+
+
+def test_smoke_e_dev_only_passam_as_flags_e_nao_deixam_nome_de_teste(tmp_path):
+    for i, (small, dev) in enumerate(((True, False), (False, True), (True, True))):
+        base, destino = str(tmp_path / f"run{i}"), str(tmp_path / f"save{i}")
+        montar(base)
+        com_teste(base)
+        r = rodar(base, small=small, save=destino, dev_only=dev)
+        assert r.returncode == 0, (small, dev, r.stderr)
+        for c in chamadas(base):  # toda chamada do ww.py, as consultas do script também
+            assert ("--small" in c) == small and ("--dev-only" in c) == dev, c
+        assert "test.tar" not in lista(destino) and "test.tar.sha256" not in lista(destino)
+        assert membros(os.path.join(destino, "work.tar")) == DEV_ESPERADO
+        assert not [n for n in lista(destino) if "_test" in n or n.startswith("stream_test")]
+
+
+def test_sample_pega_o_fixture_no_smoke_e_some_no_dev_only(tmp_path):
+    esperado = {(True, False): True, (True, True): True, (False, True): False, (False, False): False}
+    for i, ((small, dev), com_flag) in enumerate(esperado.items()):
+        base = str(tmp_path / f"run{i}")
+        montar(base)
+        r = rodar(base, small=small, dev_only=dev)
+        assert r.returncode == 0, r.stderr
+        sample = [c for c in todas_chamadas(base) if c[:2] == ["export_tflite.py", "sample"]]
+        if dev and not small:
+            assert sample == [], (small, dev)  # sem teste e sem fixture, não há áudio para o check
+        else:
+            assert len(sample) == 1 and ("--small" in sample[0]) == com_flag, (small, dev, sample)
+
+
+def test_wwtestcache_poe_os_arquivos_do_teste_em_work_antes_do_eval(tmp_path):
+    base, r0 = str(tmp_path / "run"), str(tmp_path / "r0")
+    montar(base)
+    teste = stream_falso("test")
+    teste.update({"clips_pos_test.npz": b"t"})
+    os.makedirs(r0)
+    sha = fazer_tar(os.path.join(r0, "test.tar"), teste)
+    relatorio(r0, shards_sha256={"val": {}, "test": shards_de(teste)})
+    r = rodar(base, test_cache=r0)
+    assert r.returncode == 0, r.stderr
+    assert set(teste) <= set(snapshots(base)["eval"][0][0])
+    assert f"test_cache: restored {sha}" in run_info(base) and "cache: none" in run_info(base)
+    # o shard restaurado difere do que o report da R0 lista: FAILED, e o eval não roda
+    base2 = str(tmp_path / "run2")
+    montar(base2)
+    relatorio(r0, shards_sha256={"val": {}, "test": {n: "0" * 64 for n in shards_de(teste)}})
+    r = rodar(base2, test_cache=r0)
+    assert r.returncode != 0 and any("FAILED" in l for l in stages(base2))
+    assert "eval" not in etapas(base2) and "train" in etapas(base2)  # a conferência é a última antes do eval
+
+
+def test_wwcache_confere_os_shards_do_dev_e_do_fixture_antes_do_eval(tmp_path):
+    for split in ("val", "fixture"):
+        for certo in (True, False):
+            base, origem = str(tmp_path / f"run{split}{certo}"), str(tmp_path / f"origem{split}{certo}")
+            montar(base)
+            arq = stream_falso(split)
+            os.makedirs(origem)
+            fazer_tar(os.path.join(origem, "work.tar"), dict(arq, **{"stamp.json": b"{}"}))
+            lista_sha = shards_de(arq) if certo else {n: "0" * 64 for n in shards_de(arq)}
+            relatorio(origem, shards_sha256={split: lista_sha})
+            r = rodar(base, cache=origem, dev_only=True)
+            if certo:
+                assert r.returncode == 0 and "eval" in etapas(base), (split, r.stderr)
+            else:
+                assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), split
+                assert "eval" not in etapas(base), split
+
+
+def test_wwhead_nao_treina_copia_a_cabeca_e_confere_o_report(tmp_path):
+    nome = "jabuti"  # o nome da palavra padrão (words/jabuti.json)
+    cab, onnx = b"cabeca escolhida", b"onnx escolhido"
+    escolhida = str(tmp_path / "escolhida")
+    os.makedirs(escolhida)
+    for n, d in (("head.pt", cab), (f"{nome}.onnx", onnx), ("melspectrogram.onnx", b"m"), ("embedding_model.onnx", b"e")):
+        with open(os.path.join(escolhida, n), "wb") as f:
+            f.write(d)
+    relatorio(escolhida, head_sha256=sha_de(cab), onnx_sha256=sha_de(onnx))
+    base = str(tmp_path / "run")
+    montar(base)
+    r = rodar(base, head=escolhida)
+    assert r.returncode == 0, r.stderr
+    assert "train" not in etapas(base) and "eval" in etapas(base)
+    with open(os.path.join(base, "out", "head.pt"), "rb") as f:
+        assert f.read() == cab
+    with open(os.path.join(base, "out", f"{nome}.onnx"), "rb") as f:
+        assert f.read() == onnx
+    assert "melspectrogram.onnx" not in lista(os.path.join(base, "out"))
+    assert f"head: {sha_de(cab)}" in run_info(base) and f"onnx: {sha_de(onnx)}" in run_info(base)
+    # a cabeça ou o ONNX do report não bate com o arquivo copiado: FAILED antes do eval
+    for chave in ("head_sha256", "onnx_sha256"):
+        dados = {"head_sha256": sha_de(cab), "onnx_sha256": sha_de(onnx), chave: "0" * 64}
+        relatorio(escolhida, **dados)
+        base2 = str(tmp_path / f"run_{chave}")
+        montar(base2)
+        r = rodar(base2, head=escolhida)
+        assert r.returncode != 0 and any("FAILED" in l for l in stages(base2)), chave
+        assert "eval" not in etapas(base2), chave
+
+
+def test_falha_de_pack_ou_de_unpack_termina_em_failed(tmp_path):
+    # pack: o tar falha
+    base, destino = str(tmp_path / "run"), str(tmp_path / "save")
+    montar(base)
+    escrever_work(base, {"stamp.json": b"{}"})
+    escrever(os.path.join(base, "bin", "tar"), "#!/usr/bin/env bash\necho 'tar quebrou' >&2\nexit 2\n")
+    r = rodar(base, save=destino)
+    assert r.returncode != 0 and any("FAILED" in l for l in stages(base))
+    assert not stages(base)[-1].endswith("ALLDONE")
+    # unpack: o tar do cache está corrompido, mas o .sha256 ao lado bate com ele
+    base2, origem = str(tmp_path / "run2"), str(tmp_path / "origem")
+    montar(base2)
+    os.makedirs(origem)
+    with open(os.path.join(origem, "work.tar"), "wb") as f:
+        f.write(b"isto nao e um tar" * 100)
+    with open(os.path.join(origem, "work.tar.sha256"), "w", encoding="utf-8") as f:
+        f.write(sha_de(b"isto nao e um tar" * 100) + "  work.tar\n")
+    r = rodar(base2, cache=origem)
+    assert r.returncode != 0 and any("FAILED" in l for l in stages(base2)) and "data" not in etapas(base2)
+    # o .sha256 não confere com o tar
+    base3, origem3 = str(tmp_path / "run3"), str(tmp_path / "origem3")
+    montar(base3)
+    os.makedirs(origem3)
+    fazer_tar(os.path.join(origem3, "work.tar"), {"stamp.json": b"{}"})
+    with open(os.path.join(origem3, "work.tar.sha256"), "w", encoding="utf-8") as f:
+        f.write("0" * 64 + "  work.tar\n")
+    r = rodar(base3, cache=origem3)
+    assert r.returncode != 0 and lista(os.path.join(base3, "work")) == [] and "data" not in etapas(base3)
+    # a pasta do cache não tem work.tar
+    base4 = str(tmp_path / "run4")
+    montar(base4)
+    r = rodar(base4, cache=str(tmp_path / "vazia"))
+    assert r.returncode != 0 and "data" not in etapas(base4)
 
 
 if __name__ == "__main__":

@@ -2212,6 +2212,8 @@ def cache_members(kind):
     único do cache v1 vale quando é o único cache publicado do split. Os demais arquivos seguem a
     divisão do teste (`is_test_artifact`): o oficial vai só no `test.tar`.
     """
+    if not os.path.isdir(path("work")):
+        return []
     present = {n for n in os.listdir(path("work")) if os.path.isfile(path("work", n)) and ".tmp" not in n}
     out, splits = [], set()
     for n in sorted(present):
@@ -2264,13 +2266,18 @@ def cache_verify(kind, folder):
 
 
 def cmd_cache(sub, rest):
-    """`ww.py cache members <work|test>`, `gate <work|test>` (nomes em stdin) e `verify <dev|test|head> <pasta>`.
+    """`ww.py cache members <work|test>`, `name`, `gate <work|test>` (nomes em stdin) e `verify <dev|test|head> <pasta>`.
 
     Quem restaura e empacota (run_all.sh) usa o tar e o sha256sum; estas decisões leem JSON.
     Sai com 1 quando há o que apontar.
     """
     if sub == "members":
-        print("\n".join(cache_members(rest[0])))
+        names = cache_members(rest[0])
+        if names:
+            print("\n".join(names))
+        return 0
+    if sub == "name":  # o nome da palavra: o ONNX da cabeça escolhida é out/<nome>.onnx
+        print(NAME)
         return 0
     if sub == "gate":
         bad = cache_gate(rest[0], [l.strip() for l in sys.stdin if l.strip()])
