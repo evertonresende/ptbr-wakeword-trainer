@@ -163,6 +163,109 @@ def _split(base):
 
 
 # ---------------------------------------------------------------- split e pisos
+def _musan_tree(base, licencas, ruido=4, musica=4, subpastas_extra=()):
+    """Uma árvore do MUSAN só com o que a licença e o seletor usam.
+
+    `licencas` é {nome do arquivo: texto da licença}; nome fora do dicionário fica sem nota.
+    `subpastas_extra` cria áudio em pastas que a extração não deve trazer (ex.: `speech`).
+    """
+    musan = os.path.join(base, "data", "musan", "musan")
+    for i in range(ruido):
+        _wav(os.path.join(musan, "noise", f"n{i}.wav"))
+    for i in range(musica):
+        _wav(os.path.join(musan, "music", f"m{i}.wav"))
+    for nome in subpastas_extra:
+        for i in range(2):
+            _wav(os.path.join(musan, nome, f"{nome}{i}.wav"))
+    with open(os.path.join(musan, "LICENSE.txt"), "w", encoding="utf-8") as f:
+        f.write("MUSAN licence notes\n")
+        for nome, lic in licencas.items():
+            f.write(f"{nome}\t{lic}\n")
+    return musan
+
+
+def _licenca(texto):
+    return ww._musan_license_ok(texto)
+
+
+def test_licenca_cc_by_nc_e_rejeitada_em_qualquer_forma():
+    # `CC BY NC` com espaço passava antes: a busca só conhecia o hífen.
+    for ruim in ("CC BY-NC 4.0", "CC BY NC 4.0", "cc-by-nc", "CC-BY-NC-SA", "Creative Commons BY NC",
+                 "CC BY-NC-ND", "cc  by  nc", "Creative Commons NonCommercial", "non-commercial",
+                 "CC BY ND 3.0"):
+        assert not _licenca(ruim), ruim
+    for bom in ("CC BY 4.0", "cc by 4.0", "CC-BY 3.0", "CC BY-SA 4.0", "CC0 1.0", "cc-0",
+                "Public Domain", "public   domain", "CC-BY-SA"):
+        assert _licenca(bom), bom
+    assert not _licenca("") and not _licenca("todas as licenças")  # sem licença legível
+
+
+def test_licenca_proibida_sai_sozinha_e_nao_derruba_as_permitidas(tmp_path):
+    # Licença legível e proibida (NC) exclui só aquela faixa: as permitidas ficam, e o ruído
+    # não depende de licença. Antes, uma NC derrubava a música inteira.
+    base = str(tmp_path)
+    _musan_tree(base, {"music/m0.wav": "CC BY 4.0", "music/m1.wav": "CC BY-NC 4.0",
+                       "music/m2.wav": "CC BY 4.0", "music/m3.wav": "CC BY-SA 4.0"})
+    with _Root(base, _fake_seconds):
+        music, noise, kept = ww._musan_files()
+    assert kept is True and len(music) == 3
+    assert not [f for f in music if os.path.basename(f) == "m1.wav"]
+    assert len(noise) == 4
+
+
+def test_licenca_proibida_por_nd_tambem_sai_sozinha(tmp_path):
+    base = str(tmp_path)
+    _musan_tree(base, {"music/m0.wav": "CC BY 4.0", "music/m1.wav": "CC BY-ND 4.0",
+                       "music/m2.wav": "CC BY 4.0", "music/m3.wav": "CC BY 4.0"})
+    with _Root(base, _fake_seconds):
+        music, noise, kept = ww._musan_files()
+    assert kept is True and len(music) == 3
+    assert not [f for f in music if os.path.basename(f) == "m1.wav"]
+
+
+def test_musica_sem_licenca_legivel_derruba_a_musica_toda(tmp_path):
+    # Uma faixa sem nota legível não pode ser classificada: a música inteira cai.
+    base = str(tmp_path)
+    _musan_tree(base, {"music/m0.wav": "CC BY 4.0", "music/m1.wav": "CC BY 4.0",
+                       "music/m2.wav": "CC BY 4.0"})  # m3 sem nota
+    with _Root(base, _fake_seconds):
+        music, noise, kept = ww._musan_files()
+    assert music == [] and kept is False and len(noise) == 4
+
+
+def test_todas_as_licencas_permitidas_mantem_a_musica(tmp_path):
+    base = str(tmp_path)
+    _musan_tree(base, {"music/m0.wav": "CC BY 4.0", "music/m1.wav": "cc by-sa 4.0",
+                       "music/m2.wav": "CC0 1.0", "music/m3.wav": "Public Domain"})
+    with _Root(base, _fake_seconds):
+        music, noise, kept = ww._musan_files()
+    assert kept is True and len(music) == 4 and len(noise) == 4
+
+
+def test_extracao_do_musan_nao_traz_a_pasta_speech():
+    # O filtro do `untar_stream` é o da extração: só música, ruído e as notas de licença.
+    keep = ww.musan_member
+    for bom in ("musan/music/m0001.wav", "musan/noise/n0001.wav", "musan/LICENSE.txt",
+                "musan/music/ANNOTATIONS.txt"):
+        assert keep(bom), bom
+    for ruim in ("musan/speech/speech-librivox/x.wav", "musan/speech/x.flac",
+                 "musan/music/cover.jpg", "musan/music/a.mp4", "musan/noise/a.opus.bak"):
+        assert not keep(ruim), ruim
+
+
+def test_musica_do_musan_vem_so_de_music_e_noise(tmp_path):
+    # Mesmo que uma árvore tenha `speech/`, o seletor e a extração não olham para lá: a fala
+    # do MUSAN mudaria o que os pisos medem.
+    base = str(tmp_path)
+    _musan_tree(base, {f"music/m{i}.wav": "CC BY 4.0" for i in range(4)}, subpastas_extra=("speech",))
+    with _Root(base, _fake_seconds):
+        music, noise, _ = ww._musan_files()
+    tudo = music + noise
+    assert not [f for f in tudo if "/speech/" in f]
+    assert not ww.musan_member("musan/speech/speech-librivox/84/121123/84-121123-0001.wav")
+    assert not ww.musan_member("musan/speech/x.flac")
+
+
 def test_split_sem_leitor_repetido_e_estavel(tmp_path):
     base = str(tmp_path)
     _tree(base, readers=30)

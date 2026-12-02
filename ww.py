@@ -385,6 +385,26 @@ def _audio_in(d):
     return sorted(out)
 
 
+def musan_member(name):
+    """O que a extração do MUSAN guarda: música, ruído e as notas de licença do próprio arquivo.
+
+    A pasta `speech` fica fora: a fala do MUSAN não é negativo de fala real, e misturá-la
+    mudaria o que os pisos medem. As notas de licença do MUSAN ficam na raiz do arquivo.
+    """
+    low = name.lower().replace("\\", "/")
+    parts = [p for p in low.split("/") if p]
+    if not parts:
+        return False
+    base = parts[-1]
+    note = base.startswith(("license", "licence", "copying", "readme", "notes")) and \
+        base.endswith((".txt", ".md", ".md5"))
+    if note:
+        return True
+    if not any(p in ("music", "noise") for p in parts):
+        return False
+    return base.endswith(AUDIO_EXT) or base.endswith((".txt", ".md5"))
+
+
 def _musan_notes():
     """As notas de licença que vêm no próprio arquivo do MUSAN."""
     out = []
@@ -396,14 +416,59 @@ def _musan_notes():
     return sorted(out)
 
 
+def _musan_license_key(text):
+    """A licença reduzida a um identificador canônico: `cc by nc`, `cc0`, `public domain`…
+
+    O texto do arquivo vem com hífen, sem hífen, com caixa trocada e com versão
+    (`CC BY-NC 4.0`, `cc by nc`, `CC-BY-NC-SA`). Comparar o texto cru deixaria passar
+    `CC BY NC` (com espaço) e `CC BY ND` (sem tocar em NC). Tudo vira minúsculas, sem
+    pontuação, com `cc by` junto e os sufixos juntos na ordem canônica.
+    """
+    t = unicodedata.normalize("NFKC", text or "").lower()
+    t = t.replace("&", " and ")
+    t = re.sub(r"[^a-z0-9]+", " ", t).strip()
+    # "creative commons" e "atribuição" são o mesmo que "cc"; a versão e o "internacional"
+    # não mudam a licença.
+    t = re.sub(r"\bcreative\s+commons\b", "cc", t)
+    t = re.sub(r"\bcc\s+0\b|\bcc\s+zero\b", "cc0", t)  # `cc-0` e `cc 0` antes de tirar o número
+    t = re.sub(r"\bcc\s+by\b", "ccby", t)
+    t = re.sub(r"\bnon\s+commercial\b|\bnoncommercial\b", "nc", t)
+    t = re.sub(r"\bno\s+derivatives?\b|\bno\s+derivative\b", "nd", t)
+    t = re.sub(r"\bshare\s+alike\b", "sa", t)
+    t = re.sub(r"\b(?:v|version)?\s*\d+(?:\.\d+)*\b", " ", t)
+    t = re.sub(r"\binternational\b|\bintl\b|\bgeneric\b", " ", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t
+
+
+# As quatro liberdades do CC, na ordem em que o identificador canônico as escreve.
+_CC_ORDER = ("by", "nc", "nd", "sa")
+
+
+def _musan_license_id(text):
+    """O identificador canônico da licença, ou None quando o texto não é uma licença conhecida."""
+    key = _musan_license_key(text)
+    if not key:
+        return None
+    if re.fullmatch(r"cc0|cczero|public domain|publicdomain|pd", key):
+        return "cc0"
+    m = re.fullmatch(r"cc((?: ?(?:by|nc|nd|sa))+)", key)
+    if not m:
+        return None
+    toks = re.findall(r"by|nc|nd|sa", m.group(1))
+    # `by` é obrigatório no CC BY (menos no CC0, já tratado): "cc nc" não é licença.
+    if "by" not in toks or len(set(toks)) != len(toks):
+        return None
+    return "cc " + " ".join(t for t in _CC_ORDER if t in toks)
+
+
 def _musan_license_ok(text):
     """CC0, domínio público, CC BY ou CC BY-SA; nada de NC nem ND."""
-    t = " ".join((text or "").lower().split())
-    if not t:
+    lic = _musan_license_id(text)
+    if lic is None:
         return False
-    if any(bad in t for bad in ("by-nc", "by-nc-", "by-nd", "noncommercial", "non-commercial")):
-        return False
-    return bool(re.search(r"\bcc0\b|\bcc-0\b|public domain|\bcc[ -]by\b|\bcc[ -]by[ -]sa\b", t))
+    toks = set(lic.split()[1:])
+    return "nc" not in toks and "nd" not in toks
 
 
 def _musan_license_map():
@@ -436,8 +501,9 @@ def _musan_license_map():
 def _musan_files():
     """(músicas com licença lida e permitida, ruídos, música foi mantida?).
 
-    Se a licença de qualquer música não puder ser lida das notas do arquivo, a música inteira
-    é descartada e só o ruído entra (protocolo v2).
+    A licença é lida por arquivo nas notas do próprio MUSAN. Uma licença legível e proibida
+    (NC, ND) tira só aquela faixa; uma faixa **sem** licença legível tira a música inteira,
+    porque ela não pode ser classificada (protocolo v2).
     """
     music_dir, noise_dir = _musan_dirs()
     music = _audio_in(music_dir)
@@ -452,7 +518,7 @@ def _musan_files():
         if val is None:
             return [], noise, False  # uma música sem licença legível derruba a música toda
         if not _musan_license_ok(val):
-            return [], noise, False
+            continue  # licença legível e proibida: sai só esta faixa
         kept.append(f)
     return sorted(kept), noise, bool(kept)
 
@@ -601,13 +667,11 @@ def download_data(small):
                      lambda n: n.endswith(".opus") or os.path.basename(n) == "transcripts.txt")
     # Um layout extraído pela v1 tem o áudio e nenhum transcrito: recupera antes do split.
     ensure_mls_transcripts()
-    # MUSAN: música e ruído, com as notas de licença que vêm no arquivo.
+    # MUSAN: só música, ruído e as notas de licença. A fala do MUSAN nunca entra.
     if not glob.glob(path("data", "musan", "**", "noise"), recursive=True):
         for url in URLS["musan"]:
             try:
-                untar_stream(url, path("data", "musan"),
-                             lambda n: n.lower().endswith(AUDIO_EXT)
-                             or os.path.basename(n).lower().startswith(("license", "licence", "copying", "readme")))
+                untar_stream(url, path("data", "musan"), musan_member)
                 break
             except OSError as e:
                 p("MUSAN falhou em", url, e)
