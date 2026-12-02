@@ -368,6 +368,38 @@ def test_pisos_com_musica_removida(tmp_path):
     assert sp["val"]["hours"] >= 12.0 and sp["test"]["hours"] >= 24.0
 
 
+def test_teto_de_4h_no_caminho_de_producao(tmp_path):
+    # Remover o teto no `build_split`/`speech_files` não pode passar: um leitor que entrega
+    # 6 h de áudio entra com no máximo 4 h, no split.json e no que `speech_files("val")` lê.
+    base = str(tmp_path)
+    _tree(base, readers=30, files_per_reader=6, dev_files=2, test_files=2)
+    antigo = ww.file_seconds
+
+    def seg(fn):
+        fn = os.path.normpath(fn).replace("\\", "/")
+        if "/train/audio/" in fn:
+            return 3600.0  # cada arquivo de leitor = 1 h: 6 arquivos por leitor
+        return _fake_seconds(fn)
+
+    ww.file_seconds = seg
+    try:
+        with _Root(base, seg):
+            sp = ww.build_split(False)
+            lidos = ww.speech_files("val", False)
+    finally:
+        ww.file_seconds = antigo
+    readers = sp["val"]["readers"] + sp["test"]["readers"]
+    assert readers  # algum leitor entrou; o teto vale para cada um
+    por_leitor = {}
+    for f in lidos:
+        rid = ww._reader_of(f)
+        if rid is not None:
+            por_leitor.setdefault(rid, 0.0)
+            por_leitor[rid] += seg(f)
+    assert por_leitor, "nenhum arquivo de leitor em speech_files"
+    assert max(por_leitor.values()) <= 4 * 3600.0 + 1e-6, por_leitor
+
+
 def test_leitor_acima_do_teto_de_4h_e_cortado_em_arquivos_inteiros(tmp_path):
     # O último arquivo que passaria do teto não entra: o leitor dá no máximo 4,0 h e o
     # restante dos arquivos dele não é usado em lugar nenhum. 2 h + 2 h entram; a 3ª fica fora.
@@ -921,6 +953,113 @@ def test_leituras_de_um_lote_cruzam_o_shard_sem_prefixo(tmp_path):
     shards = _shards_de(x, 4000, base)
     assert np.array_equal(ww.read_span(shards, 3500, 4500), x[3500:4500])
     assert np.array_equal(ww.read_span(shards, 0, 10000), x)
+
+
+def test_paciencia_chega_as_curvas():
+    # `curves` repassa cada paciência ao placar: zerar a paciência na fronteira, no caminho das
+    # curvas, não pode passar.
+    chamadas = []
+    real = ww.score_stream
+
+    def espiao(sc, times, events, dur_h, thr, tol=1.0, patience=1, sources=None):
+        chamadas.append(patience)
+        return real(sc, times, events, dur_h, thr, tol=tol, patience=patience, sources=sources)
+
+    n = int(20 * ww.SR / ww.FRAME)
+    times = (np.arange(n) + 1) * DT
+    emb = np.zeros((n + 15, 96), np.float32)
+    st = {"emb": emb, "times": times, "events": [("pos", 0.5, 1.5, "voz")],
+          "hours": 2.0, "sources": None}
+    antigos = (ww.score_stream, ww.batch_scores)
+    ww.score_stream = espiao
+    ww.batch_scores = lambda net, emb_, times_: (np.full(len(times_) - 15, 0.9, np.float32), times_[15:])
+    try:
+        cv = ww.curves(None, st)
+    finally:
+        ww.score_stream, ww.batch_scores = antigos
+    assert set(chamadas) == set(ww.PATIENCES), chamadas  # cada paciência chega ao placar
+    assert {r["patience"] for r in cv} == set(ww.PATIENCES)
+
+
+class _FakeTensor:
+    """Só o que `batch_scores` usa de um tensor: `squeeze(1).cpu().numpy()`."""
+
+    def __init__(self, a):
+        self.a = a
+
+    def squeeze(self, axis):
+        return self
+
+    def cpu(self):
+        return self
+
+    def numpy(self):
+        return self.a
+
+
+def test_avaliacao_usa_a_paciencia_escolhida_na_validacao(tmp_path):
+    # `cmd_eval` guarda a paciência da validação e a repassa ao placar do streaming oficial.
+    usadas = []
+    antigos = (ww.streams, ww.build_head, ww.curves, ww.pick, ww.score_stream,
+               ww.model_scores_shards, ww.shards_sha256, ww.path, ww._source_report)
+    st = {"val": {"emb": np.zeros((20, 96), np.float32), "times": np.arange(20) * DT,
+                  "events": [], "hours": 1.0, "sources": None, "shards": []},
+          "test": {"emb": np.zeros((20, 96), np.float32), "times": np.arange(20) * DT,
+                   "events": [], "hours": 1.0, "sources": None, "shards": ["/x"]}}
+    resultado = {"thr": 0.8, "patience": 3, "fa_per_h": 0.1, "recall": 0.5, "fa_by_source": {},
+                 "hard_neg_fired": 0.0, "listen_h": 1.0, "hours": 1.0, "n_pos": 0, "n_hard_neg": 0,
+                 "fa_real_speech": 0, "fa_tts_sentences": 0}
+
+    def fake_streams(small, splits=("val", "test"), with_x=False):
+        return {k: dict(v) for k, v in st.items()}
+
+    class _Net:
+        def load_state_dict(self, sd):
+            pass
+
+        def eval(self):
+            pass
+
+    def fake_score(sc, times, events, dur_h, thr, tol=1.0, patience=1, sources=None):
+        usadas.append(patience)
+        return {"thr": thr, "patience": patience, "recall": 0.0, "fa_per_h": 0.0,
+                "listen_h": dur_h, "hours": dur_h, "n_hard_neg": 0, "n_sent": 0, "hard_neg_fired": 0.0, "fa_by_source": {}, "n_pos": 0,
+                "fa_real_speech": 0, "fa_tts_sentences": 0}
+
+    base = str(tmp_path)
+    os.makedirs(os.path.join(base, "out"), exist_ok=True)
+    torch_falso = sys.modules.get("torch")
+    sys.modules["torch"] = _torch_falso()
+    ww.streams = fake_streams
+    ww.build_head = lambda: _Net()
+    ww.curves = lambda net, s: [dict(resultado)]
+    ww.pick = lambda cv: dict(resultado)
+    ww.score_stream = fake_score
+    ww.model_scores_shards = lambda shards, onnx: (np.zeros(5, np.float32), np.arange(5) * DT)
+    ww.shards_sha256 = lambda split: {}
+    ww.path = lambda *a: os.path.join(base, *a)
+    ww._source_report = lambda fa, split: {}
+    try:
+        ww.cmd_eval(False)
+    finally:
+        (ww.streams, ww.build_head, ww.curves, ww.pick, ww.score_stream,
+         ww.model_scores_shards, ww.shards_sha256, ww.path, ww._source_report) = antigos
+        if torch_falso is None:
+            sys.modules.pop("torch", None)
+        else:
+            sys.modules["torch"] = torch_falso
+    rel = json.load(open(os.path.join(base, "out", "report.json"), encoding="utf-8"))
+    assert rel["patience_from_val"] == 3
+    assert usadas == [3], usadas  # o streaming oficial recebeu a paciência da validação
+
+
+def _torch_falso():
+    """Um `torch` de mentira: o `cmd_eval` só usa `torch.load` e o `no_grad` do `batch_scores`."""
+    import types
+    t = types.ModuleType("torch")
+    t.load = lambda fn: {}
+    t.no_grad = lambda: __import__("contextlib").nullcontext()
+    return t
 
 
 # ---------------------------------------------------------------- placar por fonte
