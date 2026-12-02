@@ -890,6 +890,26 @@ def test_wwsave_igual_a_qualquer_origem_recusa_antes_de_salvar(tmp_path):
                 assert {n: open(os.path.join(origem, n), "rb").read() for n in lista(origem)} == antes, nome
 
 
+def test_wwsave_igual_a_origem_sem_sinal_de_publicacao_recusa_pela_regra_da_origem(tmp_path):
+    # A pasta da cabeça escolhida pode não ter stage.txt, run_info.txt nem tar: a regra do destino novo não a pega.
+    # A regra da origem sim, pelo mesmo caminho, por um link e por um caminho com `..`: a pasta fica como estava.
+    for forma in ("igual", "alias", "com .."):
+        base, origem = str(tmp_path / f"run-{forma.replace(' ', '')}"), str(tmp_path / f"origem-{forma.replace(' ', '')}")
+        montar(base)
+        os.makedirs(origem)
+        for n, d in (("head.pt", b"cabeca"), ("jabuti.onnx", b"onnx"), ("report.json", b"{}")):
+            with open(os.path.join(origem, n), "wb") as f:
+                f.write(d)
+        antes = arvore(origem)
+        destino = {"igual": origem, "com ..": os.path.join(origem, "..", os.path.basename(origem)),
+                   "alias": str(tmp_path / f"alias-{forma.replace(' ', '')}")}[forma]
+        if forma == "alias":
+            os.symlink(origem, destino)
+        r = rodar(base, save=destino, head=origem)
+        assert r.returncode != 0 and "origem" in r.stderr and "FAILED" in r.stderr, (forma, r.stderr)
+        assert chamadas(base) == [] and arvore(origem) == antes, forma
+
+
 def test_pasta_da_execucao_que_e_origem_ou_destino_recusa_sem_escrever_nada(tmp_path):
     # A pasta da execução é também a da cabeça escolhida (e o save), com flags incompatíveis: a recusa apagava o
     # run_info.txt da origem e trocava o stage.txt dela. Não pode haver escrita nem remoção em qualquer pasta
@@ -1369,6 +1389,19 @@ def test_tar_que_escreve_um_prefixo_e_falha_nao_deixa_o_temporario_no_destino(tm
         assert "tar quebrou no meio" in r.stderr, (tar, r.stderr)
         assert not [n for n in lista(destino) if n.endswith(".tmp")], (tar, lista(destino))
         assert tar not in lista(destino) and tar + ".sha256" not in lista(destino), tar
+
+
+def test_rename_do_tar_que_falha_nao_deixa_o_temporario_no_destino(tmp_path):
+    # O tar fica inteiro em `<tar>.tmp` e o `mv` para o nome final falha: o temporário também não fica.
+    base, destino = str(tmp_path / "run"), str(tmp_path / "save")
+    montar(base)
+    escrever_work(base, {"stamp.json": b"{}"})
+    escrever(os.path.join(base, "bin", "mv"),
+             "#!/usr/bin/env bash\ncase \"$*\" in *.tar.tmp*) echo 'mv falhou' >&2; exit 1;; esac\nexec %s \"$@\"\n" % shutil.which("mv"))
+    r = rodar(base, save=destino)
+    assert r.returncode != 0 and any("FAILED" in l for l in stages(base))
+    assert "mv falhou" in r.stderr, r.stderr
+    assert not [n for n in lista(destino) if n.endswith(".tmp")] and "work.tar" not in lista(destino), lista(destino)
 
 
 def test_falha_de_pack_ou_de_unpack_termina_em_failed(tmp_path):
