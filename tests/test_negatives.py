@@ -1067,6 +1067,103 @@ def test_layout_v1_do_mls_sem_transcrito_recuperavel_bloqueia(tmp_path):
             raise AssertionError("seguiu sem os transcritos do MLS")
 
 
+def _tar_gz_de_bytes(membros):
+    """Como `_tar_gz`, mas devolve os bytes (para cortar o arquivo no meio)."""
+    return _tar_gz(membros).getvalue()
+
+
+def _transcritos_grandes():
+    # Texto que não comprime: o corte do arquivo cai dentro de um membro.
+    rng = np.random.default_rng(3)
+    return {f"mls/{sub}/transcripts.txt": "".join(f"{sub}_{i}\t{rng.random()}\n" for i in range(4000))
+            for sub in ("dev", "test", "train")}
+
+
+def _mls_urlopen(dados, erro=None):
+    def falso(url, timeout=None):
+        return _Resposta(dados, erro)
+    return falso
+
+
+class _Resposta(io.BytesIO):
+    """O corpo de um download: acaba no meio (EOF do gzip) ou levanta `erro` ao ler."""
+
+    def __init__(self, dados, erro=None):
+        super().__init__(dados)
+        self.erro = erro
+
+    def read(self, *a):
+        b = super().read(*a)
+        if not b and self.erro:
+            raise self.erro
+        return b
+
+
+def test_download_cortado_nao_instala_transcrito_vazio_nem_o_conta(tmp_path):
+    # O arquivo acaba dentro do membro do split `test`. O arquivo de destino era aberto antes
+    # da leitura: sobrava um `transcripts.txt` vazio, que a conferência seguinte aceitava.
+    base = str(tmp_path)
+    _tree(base, readers=8, mls_transcripts=False)
+    dados = _tar_gz_de_bytes(_transcritos_grandes())
+    corte = dados[: len(dados) * 55 // 100]
+    mls = os.path.join(base, "data", "mls", "mls")
+    with _Root(base, _fake_seconds):
+        with pytest.raises(SystemExit) as e:
+            ww.ensure_mls_transcripts(urlopen=_mls_urlopen(corte))
+        assert "BLOQUEIO" in str(e.value)
+        for sub in ("dev", "test", "train"):  # o que não chegou inteiro não fica no disco
+            fn = os.path.join(mls, sub, "transcripts.txt")
+            assert not os.path.exists(fn) or os.path.getsize(fn) > 0, sub
+        assert not [n for _, _, ns in os.walk(mls) for n in ns if ".tmp" in n]  # nem temporário
+        # A conferência seguinte, sem rede, continua dizendo que falta transcrito.
+        with pytest.raises(SystemExit):
+            ww.ensure_mls_transcripts(urlopen=_mls_urlopen(b"", OSError("sem rede")))
+
+
+def test_download_que_falha_na_leitura_para_com_bloqueio(tmp_path):
+    base = str(tmp_path)
+    _tree(base, readers=8, mls_transcripts=False)
+    dados = _tar_gz_de_bytes(_transcritos_grandes())
+    with _Root(base, _fake_seconds):
+        for erro in (EOFError("fim do gzip"), OSError("conexão caiu")):
+            with pytest.raises(SystemExit) as e:
+                ww.ensure_mls_transcripts(urlopen=_mls_urlopen(dados[:2000], erro))
+            assert "BLOQUEIO" in str(e.value)
+    assert not glob_transcritos(base)
+
+
+def test_transcrito_vazio_no_arquivo_nao_serve_e_nao_conta(tmp_path):
+    # Um `transcripts.txt` vazio (resto de um download cortado) não é transcrito: o split
+    # continua sem ele, o áudio fica fora e a recuperação tenta de novo.
+    base = str(tmp_path)
+    _tree(base, readers=8)
+    for sub in ("dev", "test", "train"):
+        open(os.path.join(base, "data", "mls", "mls", sub, "transcripts.txt"), "w").close()
+    novos = _transcritos_grandes()
+    with _Root(base, _fake_seconds):
+        assert ww._mls_files("dev") == []
+        assert sorted(ww._mls_texts_missing()) == ["dev", "test", "train"]
+        achados = ww.ensure_mls_transcripts(urlopen=_mls_urlopen(_tar_gz_de_bytes(novos)))
+        assert sorted(achados) == ["dev", "test", "train"]
+        assert ww._mls_texts_missing() == []
+
+
+def test_membro_sem_conteudo_no_arquivo_nao_e_recuperado(tmp_path):
+    base = str(tmp_path)
+    _tree(base, readers=8, mls_transcripts=False)
+    vazio = {f"mls/{sub}/transcripts.txt": "" for sub in ("dev", "test", "train")}
+    with _Root(base, _fake_seconds):
+        with pytest.raises(SystemExit) as e:
+            ww.ensure_mls_transcripts(urlopen=_mls_urlopen(_tar_gz_de_bytes(vazio)))
+    assert "BLOQUEIO" in str(e.value)
+    assert not glob_transcritos(base)
+
+
+def glob_transcritos(base):
+    return [os.path.join(b, n) for b, _, ns in os.walk(os.path.join(base, "data", "mls"))
+            for n in ns if n.startswith("transcripts")]
+
+
 def test_audio_de_mls_sem_transcrito_nao_entra(tmp_path):
     # Sem transcrito não há como saber se o áudio tem a palavra: fica fora de todo split,
     # mesmo que alguém apague os transcritos depois da extração.

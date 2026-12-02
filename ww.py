@@ -28,6 +28,7 @@ import time
 import unicodedata
 import urllib.request
 import uuid
+import zlib
 
 import numpy as np
 import soundfile as sf
@@ -248,14 +249,35 @@ def _mls_texts(sub):
     return out
 
 
+def _transcript_usable(fn):
+    """Um `transcripts.txt` serve se tem ao menos uma linha `chave<TAB>texto` preenchida.
+
+    Um arquivo vazio, resto de um download cortado, existe no disco mas não transcreve nada:
+    não conta como transcrito, nem para o filtro da palavra nem para a recuperação.
+    """
+    try:
+        with open(fn, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                key, _, text = line.rstrip("\n").partition("\t")
+                if key.strip() and text.strip():
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def _mls_has_transcripts(sub):
+    return any(_transcript_usable(fn) for fn in glob.glob(path("data", "mls", "*", sub, "transcripts.txt")))
+
+
 def _mls_texts_missing():
-    """Os splits do MLS cujo áudio está no disco e que ficaram sem `transcripts.txt`."""
+    """Os splits do MLS cujo áudio está no disco e que ficaram sem transcrito utilizável."""
     missing = []
     for sub in ("train", "dev", "test"):
         audio = []
         for ext in ("*.opus", "*.wav"):
             audio += glob.glob(path("data", "mls", "*", sub, "audio", "*", "*", ext))
-        if audio and not glob.glob(path("data", "mls", "*", sub, "transcripts.txt")):
+        if audio and not _mls_has_transcripts(sub):
             missing.append(sub)
     return missing
 
@@ -264,8 +286,11 @@ def ensure_mls_transcripts(urlopen=None):
     """Recupera do .tar.gz do MLS os `transcripts.txt` que a extração da v1 não guardou.
 
     A v1 extraía só o `.opus`, então a árvore pode ter o áudio e nenhum transcrito; sem eles o
-    áudio não pode ser filtrado e o split ficaria sem a fonte. Se a recuperação falhar e ainda
-    faltar transcrito, para com BLOQUEIO: melhor não rodar do que rodar sem o filtro.
+    áudio não pode ser filtrado e o split ficaria sem a fonte. Cada transcrito é gravado num
+    temporário, conferido (o tamanho do membro e ao menos uma linha preenchida) e só então
+    trocado por `os.replace`: um download cortado não deixa arquivo vazio nem meio escrito. Se a
+    recuperação falhar e ainda faltar transcrito utilizável, para com BLOQUEIO: melhor não
+    rodar do que rodar sem o filtro.
     """
     missing = _mls_texts_missing()
     if not missing:
@@ -285,15 +310,25 @@ def ensure_mls_transcripts(urlopen=None):
                 if parts[0] in ("", ".", "..") or os.path.isabs(m.name):
                     continue
                 dst = path("data", "mls", *parts)
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
                 f = t.extractfile(m)
                 if f is None:
                     continue
-                with open(dst, "wb") as out:
-                    out.write(f.read())
-    except (OSError, tarfile.TarError) as e:
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                tmp = f"{dst}.tmp{os.getpid()}"
+                try:
+                    with open(tmp, "wb") as out:
+                        n = 0
+                        for chunk in iter(lambda: f.read(1 << 20), b""):
+                            out.write(chunk)
+                            n += len(chunk)
+                    if n == m.size and _transcript_usable(tmp):
+                        os.replace(tmp, dst)
+                finally:
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+    except (OSError, EOFError, zlib.error, tarfile.TarError) as e:
         p("transcritos do MLS: falhou", e)
-    found = [s for s in missing if glob.glob(path("data", "mls", "*", s, "transcripts.txt"))]
+    found = [s for s in missing if _mls_has_transcripts(s)]
     if len(found) < len(missing):
         raise SystemExit(f"BLOQUEIO: o áudio do MLS está em {missing} sem transcripts.txt e não deu "
                          f"para recuperar (recuperados: {found or 'nenhum'})")
