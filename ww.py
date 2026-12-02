@@ -27,6 +27,7 @@ import urllib.request
 import numpy as np
 import soundfile as sf
 from scipy.signal import fftconvolve, resample_poly
+from scipy.stats import chi2
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SR = 16000
@@ -190,18 +191,25 @@ def speakers(split):
     return [("piper", v) for v, s in PIPER.items() if s == split] + [("kokoro", v) for v in KOKORO[split]]
 
 
+def shares(n, k):
+    """n falas divididas por k falantes: os primeiros n % k ganham uma a mais."""
+    base, extra = divmod(n, k)
+    return [base + (1 if i < extra else 0) for i in range(k)]
+
+
 def synth_all(split, texts, n, rng, engines):
-    """n falas espalhadas pelos falantes do split, com velocidade e entonação variadas."""
+    """n falas espalhadas pelos falantes do split, cada um com a sua cota, com velocidade e entonação variadas."""
     from piper import SynthesisConfig
     spks = speakers(split)
+    cotas = shares(n, len(spks))
     clips, who, said = [], [], []
-    per = int(np.ceil(n / len(spks)))
     for k, (kind, v) in enumerate(spks):
         if PART and k % PART[1] != PART[0]:
             continue  # outro processo faz este falante (gen --part i/n)
-        for i in range(per):
+        off = sum(cotas[:k])
+        for i in range(cotas[k]):
             # cada falante começa num ponto diferente da lista: as frases comuns não se repetem entre falantes
-            t = texts[(i + k * per) % len(texts)] if i < len(texts) else texts[rng.integers(len(texts))]
+            t = texts[(i + off) % len(texts)] if i < len(texts) else texts[rng.integers(len(texts))]
             if kind == "piper":
                 voice = engines["piper"][v]
                 cfg = SynthesisConfig(length_scale=float(rng.uniform(0.8, 1.35)),
@@ -218,8 +226,7 @@ def synth_all(split, texts, n, rng, engines):
             said.append(t)
             if len(clips) % 250 == 0:
                 p(f"  {split}: {len(clips)} falas…")
-    order = rng.permutation(len(clips))[:n]
-    return [clips[i] for i in order], [who[i] for i in order], [said[i] for i in order]
+    return clips, who, said
 
 
 def save_clips(fn, clips, who, said):
@@ -458,8 +465,8 @@ def build_stream(split, small, rng):
     files = list(rng.permutation(speech_files(split, small)))
     items = []
     for kind in ("pos", "neg", "sent"):
-        clips, _ = load_clips(path("work", f"clips_{kind}_{split}.npz"))
-        items += [(kind, c) for c in clips]
+        clips, who = load_clips(path("work", f"clips_{kind}_{split}.npz"))
+        items += [(kind, c, w) for c, w in zip(clips, who)]
     items = [items[i] for i in rng.permutation(len(items))]
     bg = Backgrounds(files, rng, max_files=100)
     parts, events, t, k = [], [], 0, 0
@@ -472,9 +479,9 @@ def build_stream(split, small, rng):
         add(x / (np.abs(x).max() + 1e-9) * rng.uniform(0.1, 0.8))
         t += len(x)
         while k < min((i + 1) * len(items) // len(files), len(items)):  # espalha por igual
-            kind, w = items[k]
+            kind, w, voice = items[k]
             seg = place(w, bg, rng, n=len(w) + int(0.6 * SR), end_jitter=0)  # 0,6 s de fundo + fala
-            events.append((kind, (t + len(seg) - 1.1 * len(w)) / SR, (t + len(seg)) / SR))
+            events.append((kind, (t + len(seg) - 1.1 * len(w)) / SR, (t + len(seg)) / SR, voice))
             add(seg)
             add(tail)
             t += len(seg) + len(tail)
@@ -562,15 +569,37 @@ def triggers(sc, times, thr, refractory=1.0, patience=1):
     return np.array(out)
 
 
+def fa_ci(alarms, hours):
+    """Intervalo exato de Poisson a 95% para alarmes por hora."""
+    lo = chi2.ppf(0.025, 2 * alarms) / (2 * hours) if alarms > 0 else 0.0
+    hi = chi2.ppf(0.975, 2 * (alarms + 1)) / (2 * hours)
+    return float(lo), float(hi)
+
+
+def wilson(hits, n, z=1.959964):
+    """Intervalo de Wilson a 95% para a proporção hits/n."""
+    p = hits / n
+    den = 1 + z * z / n
+    mid = (p + z * z / (2 * n)) / den
+    half = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
+    return float(mid - half), float(mid + half)
+
+
 def score_stream(sc, times, events, dur_h, thr, tol=1.0, patience=1):
     trig = triggers(sc, times, thr, patience=patience)
     used = np.zeros(len(trig), bool)
     hit = {"pos": 0, "neg": 0, "sent": 0}
     tot = {"pos": 0, "neg": 0, "sent": 0}
+    by_voice = {}
     fa_sent = 0  # disparos dentro de frases comuns: todos são alarme falso
-    for kind, a, b in events:
+    for kind, a, b, voice in events:
         tot[kind] += 1
         m = (trig >= a) & (trig <= b + tol)
+        if kind == "pos":
+            v = by_voice.setdefault(voice, {"n": 0, "hits": 0})
+            v["n"] += 1
+            if m.any():
+                v["hits"] += 1
         if m.any():
             hit[kind] += 1
         if kind == "sent":
@@ -578,8 +607,17 @@ def score_stream(sc, times, events, dur_h, thr, tol=1.0, patience=1):
         used |= m
     fa = int((~used).sum())
     # o tempo dentro das janelas da palavra/parecidas não é hora de escuta: ali um disparo nunca vira alarme falso
-    listen_h = dur_h - sum(e - s + tol for k, s, e in events if k != "sent") / 3600
-    return {"thr": thr, "patience": patience, "recall": hit["pos"] / max(tot["pos"], 1), "fa_per_h": (fa + fa_sent) / listen_h,
+    listen_h = dur_h - sum(e - s + tol for k, s, e, _ in events if k != "sent") / 3600
+    rec_lo, rec_hi = wilson(hit["pos"], tot["pos"]) if tot["pos"] else (0.0, 1.0)
+    fa_lo, fa_hi = fa_ci(fa + fa_sent, listen_h)
+    per_voice = {}
+    for voice, v in by_voice.items():
+        lo, hi = wilson(v["hits"], v["n"])
+        per_voice[voice] = {"n": v["n"], "hits": v["hits"], "recall": v["hits"] / v["n"], "lo": lo, "hi": hi}
+    return {"thr": thr, "patience": patience, "recall": hit["pos"] / max(tot["pos"], 1),
+            "recall_lo": rec_lo, "recall_hi": rec_hi, "recall_by_voice": per_voice,
+            "worst_voice": min(per_voice, key=lambda v: per_voice[v]["recall"]) if per_voice else None,
+            "fa_per_h": (fa + fa_sent) / listen_h, "fa_per_h_lo": fa_lo, "fa_per_h_hi": fa_hi,
             "listen_h": listen_h,
             "fa_real_speech": fa, "fa_tts_sentences": fa_sent, "hard_neg_fired": hit["neg"] / max(tot["neg"], 1),
             "n_pos": tot["pos"], "n_hard_neg": tot["neg"], "n_sent": tot["sent"], "hours": dur_h}
@@ -674,6 +712,15 @@ def curves(net, st):
     return [score_stream(sc, times, st["events"], st["hours"], t, patience=k) for k in PATIENCES for t in THRS]
 
 
+def recall_at_fa(curve):
+    """O melhor ponto da curva com FA/h ≤ 0,5 e com FA/h ≤ 1,0."""
+    out = {}
+    for lim in (0.5, 1.0):
+        ok = [r for r in curve if r["fa_per_h"] <= lim]
+        out[f"fa<={lim}"] = max(ok, key=lambda r: (r["recall"], -r["thr"])) if ok else None
+    return out
+
+
 def cmd_eval(small):
     import torch
     onnx_fn = path("out", f"{NAME}.onnx")
@@ -692,6 +739,7 @@ def cmd_eval(small):
     official = score_stream(msc, mtimes, t["events"], t["hours"], thr, patience=pat)
     p(f"streaming: {time.time() - t0:.0f}s")
     report = {"threshold_from_val": thr, "patience_from_val": pat, "val_at_pick": best,
+              "recall_at_fa": {"val": recall_at_fa(val), "test": recall_at_fa(test)},
               "test_streaming_official": official, "val_curves": val, "test_curves_batch": test}
     json.dump(report, open(path("out", "report.json"), "w"), indent=1)
     for name, cv in (("validação", val), ("teste (lote)", test)):
