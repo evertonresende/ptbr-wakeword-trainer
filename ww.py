@@ -948,45 +948,67 @@ def windows(F, x, stride):
     return [e[j: j + 16] for j in range(0, len(e) - 15, stride)]
 
 
-def _windows_job(job):
-    """Um processo: janelas de 16 quadros de uma lista de arquivos (ou trechos de áudio)."""
+def _features_for_job():
+    return features(ncpu=1)
+
+
+def _windows_job_com_tempos(job):
+    """Um processo: as janelas de cada item, mais o tempo de processamento por fonte.
+
+    O item é `(fonte, áudio)` ou `(fonte, caminho)`. O relógio roda em volta da chamada ao
+    ONNX de cada item, então o tempo devolvido por fonte é o processamento medido, não a
+    duração do áudio.
+    """
     items, seed, stride, pad = job
-    F = features(ncpu=1)
+    F = _features_for_job()
     rng = np.random.default_rng(seed)
     out = []
-    for it in items:
+    per = {}
+    for src, it in items:
+        d = per.setdefault(src, {"files": 0, "seconds": 0.0})
+        d["files"] += 1
         x = read(it) if isinstance(it, str) else it
         x = noisy(np.pad(x, (pad, 0)), rng)
         # trechos de até 15 s (a memória do ONNX cresce com a entrada); sobra curta vai junto do anterior
         cuts = list(range(0, len(x), 15 * SR))
         if len(cuts) > 1 and len(x) - cuts[-1] < 3 * SR:
             cuts.pop()
+        t0 = time.perf_counter()
         for a, b in zip(cuts, cuts[1:] + [len(x)]):
             if b - a >= 2 * SR:
                 out += windows(F, x[a:b], stride)
-    return np.stack(out).astype(np.float16) if out else np.zeros((0, 16, 96), np.float16)
+        d["seconds"] += time.perf_counter() - t0
+    feats = np.stack(out).astype(np.float16) if out else np.zeros((0, 16, 96), np.float16)
+    return feats, per
 
 
 def parallel_windows(items, stride, pad=0, seed=0, per_job=100):
-    """O ONNX em lote pequeno usa mal os núcleos: um processo por núcleo, cada um com 1 thread."""
+    """O ONNX em lote pequeno usa mal os núcleos: um processo por núcleo, cada um com 1 thread.
+
+    Devolve `(janelas, segundos por fonte)`, com os tempos somados dos processos.
+    """
     from concurrent.futures import ProcessPoolExecutor
     jobs = [(items[i: i + per_job], seed + i, stride, pad) for i in range(0, len(items), per_job)]
     # um processo novo por lote: o ONNX não devolve a memória que cresce com áudio longo
-    parts = []
+    parts, times = [], {}
     with ProcessPoolExecutor(max_workers=WORKERS, mp_context=mp.get_context("spawn"), max_tasks_per_child=1) as ex:
-        for i, part in enumerate(ex.map(_windows_job, jobs)):
+        for i, (part, per) in enumerate(ex.map(_windows_job_com_tempos, jobs)):
             parts.append(part)
+            for src, d in per.items():
+                acc = times.setdefault(src, {"files": 0, "seconds": 0.0})
+                acc["files"] += d["files"]
+                acc["seconds"] += d["seconds"]
             if (i + 1) % 10 == 0:
                 p(f"  {i + 1}/{len(jobs)} lotes")
-    return np.concatenate(parts)
+    return (np.concatenate(parts) if parts else np.zeros((0, 16, 96), np.float16)), times
 
 
 def source_time_split(items, wall_s):
-    """Divide o tempo de parede da passada de fala pela fração de segundos de áudio de cada fonte.
+    """Divide o tempo de parede da passada de fala pela fração do tempo de processamento.
 
-    `items` é [(fonte, segundos)]; as fontes rodam ao mesmo tempo, então a parte de cada uma é
-    `wall_s` × a fração dela na soma dos segundos. A última recebe o resto, para as partes
-    fecharem exatamente o tempo de parede.
+    `items` é [(fonte, segundos de processamento medidos)]. As fontes rodam ao mesmo tempo, e a
+    parte de cada uma é `wall_s` × a fração dela na soma dos tempos de processamento. A última
+    recebe o resto, para as partes fecharem exatamente o tempo de parede.
     """
     totals = {}
     for src, sec in items:
@@ -1019,14 +1041,15 @@ def cmd_feats(small, only=None):
     def speech():
         p(f"fala real: {len(train_speech)} arquivos em {WORKERS} processos…")
         t0 = time.time()
-        out = parallel_windows(train_speech, stride=4, seed=10_000)
+        itens = [(source_of_path(f), f) for f in train_speech]
+        out, secs = parallel_windows(itens, stride=4, seed=10_000)
         wall = time.time() - t0
-        # Cada fonte entra pela fração dos segundos de áudio dela: os jobs das fontes correm
-        # juntos, então o tempo de parede é dividido pela fração, não medido por fonte.
-        split = source_time_split([(source_of_path(f), file_seconds(f)) for f in train_speech], wall)
+        # Cada fonte entra pela fração do tempo de processamento dela: os jobs das fontes
+        # correm juntos, então o tempo de parede segue o que cada fonte custou, não o áudio.
+        split = source_time_split([(src, d["seconds"]) for src, d in secs.items()], wall)
         for src, d in split.items():
-            p(f"  fala {src}: {d['files']} arquivos, {d['seconds'] / 3600:.3f} h de áudio, "
-              f"{d['part_s']:.0f}s da passada")
+            p(f"  fala {src}: {d['files']} arquivos, {d['seconds']:.0f}s de processamento, "
+              f"{d['part_s']:.0f}s da passada em {wall:.0f}s")
         return out
 
     def noise():
@@ -1046,7 +1069,7 @@ def cmd_feats(small, only=None):
 
     def sent():
         clips, _ = load_clips(path("work", "clips_sent_train.npz"))
-        return parallel_windows(clips, stride=2, pad=SR, seed=100)
+        return parallel_windows([("sent", c) for c in clips], stride=2, pad=SR, seed=100)[0]
 
     part("speech", speech)
     part("noise", noise)

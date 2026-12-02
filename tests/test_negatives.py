@@ -956,6 +956,90 @@ def test_divisao_do_tempo_da_fala_por_fonte():
     assert np.isclose(out["libri"]["part_s"], 60.0)
 
 
+def test_windows_job_devolve_o_tempo_de_cada_fonte(tmp_path):
+    # O tempo de processamento é medido dentro do job, por fonte, e volta junto com as features.
+    fake = _FakeFeatures()
+    itens = [("fonte_a", np.ones(2 * ww.SR, np.int16) * 1),
+             ("fonte_a", np.ones(1 * ww.SR, np.int16) * 1),
+             ("fonte_b", np.ones(3 * ww.SR, np.int16) * 1)]
+    ww._features_for_job = lambda: fake
+    try:
+        feats, secs = ww._windows_job_com_tempos((itens, 0, 4, 0))
+    finally:
+        del ww._features_for_job
+    assert len(feats) > 0
+    assert secs["fonte_a"]["files"] == 2 and secs["fonte_b"]["files"] == 1
+    assert secs["fonte_a"]["seconds"] > 0 and secs["fonte_b"]["seconds"] > 0
+
+
+def test_tempo_da_fonte_segue_o_processamento_e_nao_a_duracao(tmp_path):
+    # A fonte A tem mais áudio (6 s, um arquivo) que B (4 s, dois arquivos de 2 s), então pela
+    # duração A ficaria com a maior parte do tempo. O job fake gasta um valor fixo por chamada
+    # ao ONNX, e B faz duas chamadas: a parte do tempo de parede acompanha o processamento.
+    itens = [("fonte_a", np.ones(6 * ww.SR, np.int16)),
+             ("fonte_b", np.ones(2 * ww.SR, np.int16)),
+             ("fonte_b", np.ones(2 * ww.SR, np.int16))]
+    ww._features_for_job = lambda: _FakeFeatures()
+    try:
+        _, secs = ww._windows_job_com_tempos((itens, 0, 4, 0))
+    finally:
+        del ww._features_for_job
+    assert secs["fonte_a"]["files"] == 1 and secs["fonte_b"]["files"] == 2
+    assert secs["fonte_b"]["seconds"] > secs["fonte_a"]["seconds"]  # medido, não a duração
+    split = ww.source_time_split([(s, d["seconds"]) for s, d in secs.items()], 9.0)
+    assert split["fonte_b"]["part_s"] > split["fonte_a"]["part_s"]
+
+
+class _FakeFeatures:
+    """Um `features()` falso: cobra um custo fixo de relógio por chamada."""
+
+    CUSTO = 0.02  # segundos de relógio por chamada
+
+    def _get_embeddings(self, seg):
+        import time as _t
+        n = max(1, len(seg) // ww.FRAME)
+        _t.sleep(self.CUSTO)
+        return np.zeros((n, 96), np.float32)
+
+
+def test_cmd_feats_divide_o_tempo_pelo_processamento_medido(tmp_path):
+    # `cmd_feats` recebe os tempos medidos dos jobs e reparte o tempo de parede por eles. A
+    # fonte "mls" tem metade do áudio de "fleurs", mas custa 3x mais: a repartição tem que
+    # seguir o custo, não a duração.
+    base = str(tmp_path)
+    os.makedirs(os.path.join(base, "work"), exist_ok=True)
+    antigos = (ww.ROOT, ww.speech_files, ww.source_of_path, ww.file_seconds,
+               ww.parallel_windows, ww.p)
+    falas = ["data/fleurs/train/a.wav", "data/fleurs/train/b.wav", "data/mls/train/c.wav"]
+    saida = []
+    ww.ROOT = base
+    ww.speech_files = lambda role, small: list(falas)
+    ww.source_of_path = lambda f: "fleurs" if "/fleurs/" in f else "mls"
+    ww.file_seconds = lambda f: 7200.0 if "/fleurs/" in f else 3600.0  # pela duração, fleurs domina
+
+    def fake_parallel(items, **kw):
+        # 2 s por arquivo de fleurs (2 arquivos = 4 s); 12 s pelo de mls.
+        secs = {"fleurs": {"files": 0, "seconds": 0.0}, "mls": {"files": 0, "seconds": 0.0}}
+        for src, _ in items:
+            secs[src]["files"] += 1
+            secs[src]["seconds"] += 2.0 if src == "fleurs" else 12.0
+        return np.zeros((4, 16, 96), np.float16), secs
+
+    ww.parallel_windows = fake_parallel
+    ww.p = lambda *a: saida.append(" ".join(str(x) for x in a))
+    try:
+        ww.cmd_feats(False, only=("speech",))
+    finally:
+        (ww.ROOT, ww.speech_files, ww.source_of_path, ww.file_seconds,
+         ww.parallel_windows, ww.p) = antigos
+    # Sem tempo de parede real (o fake é instantâneo), o que se prova aqui é o numerador: é o
+    # processamento medido que entra na conta, não a duração do áudio.
+    mls = next(l for l in saida if l.startswith("  fala mls:"))
+    fleurs = next(l for l in saida if l.startswith("  fala fleurs:"))
+    assert "12s de processamento" in mls, mls
+    assert "4s de processamento" in fleurs, fleurs  # 2 arquivos × 2 s, não as 4 h do áudio
+
+
 # ---------------------------------------------------------------- small
 def test_small_completa_os_pisos_com_mais_leitores(tmp_path):
     base = str(tmp_path)
