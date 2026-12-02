@@ -628,6 +628,42 @@ def test_wwsave_igual_a_qualquer_origem_recusa_antes_de_salvar(tmp_path):
                 assert {n: open(os.path.join(origem, n), "rb").read() for n in lista(origem)} == antes, nome
 
 
+def test_pasta_da_execucao_que_e_origem_ou_destino_recusa_sem_escrever_nada(tmp_path):
+    # A pasta da execução é também a da cabeça escolhida (e o save), com flags incompatíveis: a recusa apagava o
+    # run_info.txt da origem e trocava o stage.txt dela. Não pode haver escrita nem remoção em qualquer pasta
+    # que o run protege; o FAILED vai só para o stderr.
+    for forma in ("caminho direto", "alias do destino", "alias da origem", "origem relativa", "dentro da origem",
+                  "o save é a pasta da execução"):
+        raiz = tmp_path / forma.replace(" ", "-")
+        raiz.mkdir()
+        outra, livre, alias = str(raiz / "outra"), str(raiz / "livre"), str(raiz / "alias")
+        os.makedirs(outra)
+        if forma == "dentro da origem":  # a pasta da execução está dentro da origem, e o save é outro
+            dono = str(raiz / "origem")
+            base = os.path.join(dono, "run")
+        elif forma == "o save é a pasta da execução":  # sem origem: o destino é a própria pasta da execução
+            dono = base = str(raiz / "run")
+        else:  # a pasta da execução é a origem
+            dono = base = str(raiz / "origem")
+        montar(base)
+        for n in ("run_info.txt", "stage.txt", "head.pt", "jabuti.onnx", "report.json", "notas.txt"):
+            escrever(os.path.join(dono, n), "da origem " + n)
+        os.symlink(dono, alias)
+        incompativel = dict(dev_only=True, test_cache=outra)  # a recusa dessas flags vinha depois de apagar os registros
+        extra = {"caminho direto": dict(save=dono, head=dono, **incompativel),
+                 "alias do destino": dict(save=alias, head=dono, **incompativel),
+                 "alias da origem": dict(save=dono, head=alias, **incompativel),
+                 "origem relativa": dict(save=os.path.relpath(dono, base), head=os.path.relpath(dono, base), **incompativel),
+                 "dentro da origem": dict(save=livre, head=dono),
+                 "o save é a pasta da execução": dict(save=dono)}[forma]
+        antes = arvore(dono)
+        r = rodar(base, **extra)
+        assert r.returncode != 0 and r.stderr.strip(), (forma, r.stderr)  # o FAILED sai no stderr
+        assert arvore(dono) == antes, forma  # nem um arquivo a mais, a menos ou trocado
+        assert not os.path.exists(livre), forma
+        assert not os.path.exists(os.path.join(base, "chamadas.txt")), forma  # o python não rodou
+
+
 def test_work_tar_com_nome_de_teste_para_antes_de_extrair_em_todos_os_modos(tmp_path):
     for i, (small, dev) in enumerate(((False, False), (True, False), (False, True), (True, True))):
         base, origem, destino = (str(tmp_path / f"{n}{i}") for n in ("run", "origem", "save"))

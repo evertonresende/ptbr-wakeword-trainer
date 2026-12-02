@@ -42,6 +42,30 @@ die() { echo "$*" >&2; st "FAILED ($*)"; kill $(jobs -p) 2>/dev/null || true; sa
 # código real da etapa (sem o `exit`, o status vira o da última linha do trap).
 on_err() { rc=$?; st "FAILED (exit $rc), veja os *.log"; kill $(jobs -p) 2>/dev/null || true; save; exit "$rc"; }
 trap on_err ERR
+# A primeira coisa, antes de qualquer escrita ou remoção: nem a pasta de save nem a pasta da execução podem
+# ser pasta de origem deste run (WW_CACHE, WW_TEST_CACHE, WW_HEAD), nem pelo mesmo caminho, nem por um link, nem
+# por um caminho com `..`; a pasta da execução também não pode estar dentro de qualquer origem, nem ser o save. Vem
+# antes do setup e de toda outra recusa, e sem o save(), que copiaria o stage.txt e os logs para dentro da pasta
+# que não pode mudar. Quando a própria pasta da execução é protegida, o FAILED sai só no stderr: o
+# stage.txt e o run_info.txt dela são da origem.
+same() { [ "$(realpath -m "$1")" = "$(realpath -m "$2")" ] || [ "$1" -ef "$2" ]; }
+inside() { local a b; a=$(realpath -m "$1"); b=$(realpath -m "$2"); case "$a/" in "$b"/*) return 0;; esac; return 1; }
+why=; here_ok=1
+for src in "${WW_CACHE:-}" "${WW_TEST_CACHE:-}" "${WW_HEAD:-}"; do
+  [ -n "$src" ] || continue
+  if [ -n "${WW_SAVE:-}" ] && same "$WW_SAVE" "$src"; then why="WW_SAVE é pasta de origem deste run: $src"; fi
+  if inside "$PWD" "$src"; then
+    why="a pasta da execução é pasta de origem deste run, ou está dentro dela: $src"; here_ok=0
+  fi
+done
+if [ -z "$why" ] && [ -n "${WW_SAVE:-}" ] && same "$WW_SAVE" "$PWD"; then
+  why="WW_SAVE é a pasta da execução"; here_ok=0
+fi
+if [ -n "$why" ]; then
+  echo "$why" >&2
+  if [ "$here_ok" = 1 ]; then rm -f stage.txt run_info.txt; st "FAILED ($why)"; fi
+  exit 1
+fi
 # Nada da execução anterior entra no que este run publica. O progresso e o registro recomeçam aqui
 # (o stage.txt só cresce, e o save() copiava o de antes junto). `$mark` marca o começo: o save() só leva
 # o que foi escrito depois dele. O sleep dá folga ao relógio dos arquivos, que anda em passos de até 10 ms:
@@ -50,15 +74,7 @@ rm -f stage.txt run_info.txt
 mark=$(mktemp) || exit 1
 trap 'rm -f "$mark"' EXIT
 sleep 0.02
-# A pasta de save nunca é pasta de origem deste run (WW_CACHE, WW_TEST_CACHE, WW_HEAD): nem pelo mesmo
-# caminho, nem por um link, nem por um caminho com `..`. Esta recusa vem antes de tudo (do setup e de toda
-# outra recusa) e sem o save(), que copiaria o stage.txt e os logs para dentro da pasta que não pode mudar.
 if [ -n "${WW_SAVE:-}" ]; then
-  for src in "${WW_CACHE:-}" "${WW_TEST_CACHE:-}" "${WW_HEAD:-}"; do
-    if [ -n "$src" ] && { [ "$(realpath -m "$src")" = "$(realpath -m "$WW_SAVE")" ] || [ "$src" -ef "$WW_SAVE" ]; }; then
-      st "FAILED (WW_SAVE é pasta de origem deste run: $src)"; echo "WW_SAVE não pode ser pasta de origem" >&2; exit 1
-    fi
-  done
   # O destino também recomeça: o que ele guardava da execução anterior (um test.tar e o .sha256 dele, um
   # check.wav, um report.json) não pode ficar ao lado do que este run publica. Só os nomes que o script escreve.
   for f in stage.txt run_info.txt work.tar work.tar.sha256 test.tar test.tar.sha256 report.json val_pick.json head.pt check.wav; do
