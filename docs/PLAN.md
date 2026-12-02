@@ -1478,13 +1478,13 @@ The text is ready to send as it is.
   - `score_stream` adds `fa_per_h_lo`, `fa_per_h_hi`, `recall_lo`, `recall_hi`, `recall_by_voice` (`{voice: {n, hits, recall, lo, hi}}`) and `worst_voice`.
   - `report.json` adds `recall_at_fa`: for dev and for the test curves, the best point with FA/h ≤ 0.5 and the best with FA/h ≤ 1.0. The DET curve stays `val_curves` and `test_curves_batch`, which already hold every point.
 - **Acceptance:**
-  - [ ] `fa_ci(11, 7.83)` rounds to `(0.70, 2.51)`, and `fa_ci(0, 24)` to `(0.0, 0.15)` (the values of "Why 24 h").
-  - [ ] `wilson(505, 600)` rounds to `(0.8103, 0.8687)` (v1's 84.2%). Reference: `scipy.stats.binomtest(505, 600).proportion_ci(method="wilson")` gives 0.810295 and 0.868691 (planner, 2026-12-02, local development VM, Python 3.12.3, scipy 1.18.1; the closed form with z = 1.959964 gives the same).
-  - [ ] The share rule gives 120 to each of the five test voices for n = 600, also when the parts `0/3`, `1/3` and `2/3` are joined, and 134, 133 and 133 for n = 400 over the three dev voices.
-  - [ ] On a synthetic score series with two voices, `recall_by_voice` gives each voice its own hits, and `worst_voice` names the lower one.
-  - [ ] On a fixed synthetic curve, `recall_at_fa` picks the highest recall at FA/h ≤ 0.5 and at ≤ 1.0.
-  - [ ] The existing scoring tests pass, changed only where an event gains its voice.
-  - [ ] `.venv/bin/python -m pytest -q` is green, and CI is green after the push.
+  - [x] `fa_ci(11, 7.83)` rounds to `(0.70, 2.51)`, and `fa_ci(0, 24)` to `(0.0, 0.15)` (the values of "Why 24 h").
+  - [x] `wilson(505, 600)` rounds to `(0.8103, 0.8687)` (v1's 84.2%). Reference: `scipy.stats.binomtest(505, 600).proportion_ci(method="wilson")` gives 0.810295 and 0.868691 (planner, 2026-12-02, local development VM, Python 3.12.3, scipy 1.18.1; the closed form with z = 1.959964 gives the same).
+  - [x] The share rule gives 120 to each of the five test voices for n = 600, also when the parts `0/3`, `1/3` and `2/3` are joined, and 134, 133 and 133 for n = 400 over the three dev voices.
+  - [x] On a synthetic score series with two voices, `recall_by_voice` gives each voice its own hits, and `worst_voice` names the lower one.
+  - [x] On a fixed synthetic curve, `recall_at_fa` picks the highest recall at FA/h ≤ 0.5 and at ≤ 1.0.
+  - [x] The existing scoring tests pass, changed only where an event gains its voice.
+  - [x] `.venv/bin/python -m pytest -q` is green, and CI is green after the push. (2026-12-02: the reviewer approved `817948d` after three correction rounds, and whoever pushes pushed it that day; `tests.yml` run `46797801797` concluded `success` on that SHA.)
 - **Not in scope:** new data; the per-source counts (T21).
 - **Test command:** `.venv/bin/python -m pytest -q tests/test_scoring.py`
 - **Gate:** none
