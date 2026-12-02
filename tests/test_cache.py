@@ -7,6 +7,7 @@ Roda com `.venv/bin/python -m pytest -q tests/test_cache.py`.
 """
 import concurrent.futures
 import hashlib
+import io
 import json
 import os
 import sys
@@ -408,6 +409,175 @@ def test_registros_de_processos_em_paralelo_nao_se_perdem(monkeypatch, tmp_path)
         list(ex_.map(lambda n: ww.record_provenance([n], {"v": n}), nomes))
     with open(os.path.join(base, "work", ww.PROV_FILE), encoding="utf-8") as f:
         assert sorted(json.load(f)) == nomes
+
+
+# ---------------------------------------------------------------- o que entra em cada tar
+def _publica_e_interrompe(monkeypatch, base, split, x):
+    """A segunda publicação do split, que morre antes da troca do manifesto.
+
+    Fica sem referência a geração nova (shards e o temporário do manifesto), e o manifesto segue
+    citando a geração publicada antes.
+    """
+    real = os.replace
+
+    def troca(src, dst, *a, **k):
+        if str(dst).endswith(f"stream_{split}.json"):
+            raise OSError("interrompido antes da troca do manifesto")
+        return real(src, dst, *a, **k)
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", troca)
+        with pytest.raises(OSError):
+            neg._publica(m, base, split, x)
+
+
+def _work_de_um_run_completo(monkeypatch, base):
+    """work/ com dev e teste publicados e re-publicação interrompida nos dois, mais os outros arquivos."""
+    x = np.zeros(50 * ww.SR, np.int16)
+    publicados = {s: [os.path.basename(f) for f in neg._publica(monkeypatch, base, s, x)] for s in ("val", "test")}
+    for s in ("val", "test"):
+        _publica_e_interrompe(monkeypatch, base, s, x)
+    for n in ("clips_pos_val.npz", "clips_pos_test.npz", "clips_sent_test.p1of3.npz", "feat_pos.npy",
+              "stamp.json", "split.json", ww.PROV_FILE):
+        with open(os.path.join(base, "work", n), "wb") as f:
+            f.write(b"x")
+    return publicados
+
+
+def test_membros_do_tar_so_levam_o_publicado_e_dividem_dev_e_teste(monkeypatch, tmp_path):
+    base = str(tmp_path)
+    publicados = _work_de_um_run_completo(monkeypatch, base)
+    todos = set(_nomes_do_work(base))
+    # a publicação interrompida deixou geração sem referência e o temporário do manifesto
+    assert len([n for n in todos if n.startswith("stream_val_")]) > len(publicados["val"])
+    assert [n for n in todos if ".json.tmp" in n]
+    work = ww.cache_members("work")
+    teste = ww.cache_members("test")
+    assert sorted(work) == sorted(publicados["val"] + ["stream_val.json", "clips_pos_val.npz", "feat_pos.npy",
+                                                      "stamp.json", "split.json", ww.PROV_FILE])
+    assert sorted(teste) == sorted(publicados["test"] + ["stream_test.json", "clips_pos_test.npz",
+                                                        "clips_sent_test.p1of3.npz"])
+    assert not set(work) & set(teste) and not [n for n in work if ww.is_test_artifact(n)]
+    assert all(ww.is_test_artifact(n) for n in teste)
+
+
+def test_cache_v1_de_arquivo_unico_vale_so_quando_e_o_unico_publicado(monkeypatch, tmp_path):
+    base = str(tmp_path)
+    os.makedirs(os.path.join(base, "work"))
+    monkeypatch.setattr(ww, "ROOT", base)
+    for n in ("stream_val.npz", "stream_test.npz", "feat_pos.npy"):
+        with open(os.path.join(base, "work", n), "wb") as f:
+            f.write(b"x")
+    assert sorted(ww.cache_members("work")) == ["feat_pos.npy", "stream_val.npz"]
+    assert ww.cache_members("test") == ["stream_test.npz"]
+    # um manifesto que cita um arquivo que não existe não publica nada: o v1 segue valendo
+    with open(os.path.join(base, "work", "stream_val.json"), "w", encoding="utf-8") as f:
+        json.dump(["stream_val_abc_0.npz"], f)
+    assert sorted(ww.cache_members("work")) == ["feat_pos.npy", "stream_val.npz"]
+    # um manifesto inteiro publica o stream, e o v1 sai
+    with open(os.path.join(base, "work", "stream_val_abc_0.npz"), "wb") as f:
+        f.write(b"x")
+    assert sorted(ww.cache_members("work")) == ["feat_pos.npy", "stream_val.json", "stream_val_abc_0.npz"]
+    # só sobra de publicação, sem manifesto nem v1: nada
+    os.remove(os.path.join(base, "work", "stream_val.json"))
+    os.remove(os.path.join(base, "work", "stream_val.npz"))
+    assert ww.cache_members("work") == ["feat_pos.npy"]
+
+
+def test_manifesto_ilegivel_ou_com_nome_estranho_nao_publica(monkeypatch, tmp_path):
+    base = str(tmp_path)
+    os.makedirs(os.path.join(base, "work"))
+    monkeypatch.setattr(ww, "ROOT", base)
+    with open(os.path.join(base, "work", "stream_val_abc_0.npz"), "wb") as f:
+        f.write(b"x")
+    for conteudo in ("[nao json", json.dumps(["../fora.npz"]), json.dumps({"a": 1}), json.dumps([])):
+        with open(os.path.join(base, "work", "stream_val.json"), "w", encoding="utf-8") as f:
+            f.write(conteudo)
+        assert ww.cache_members("work") == [], conteudo
+
+
+def test_porta_do_work_tar_barra_nome_de_teste_e_a_do_test_tar_barra_o_resto():
+    limpo = ["stamp.json", "clips_pos_val.npz", "stream_val.json"]
+    assert ww.cache_gate("work", limpo) == []
+    for n in ("clips_pos_test.npz", "stream_test.json", "stream_test_ab_0.npz", "stream_test.npz",
+              "clips_neg_test.p0of3.npz", "./stream_test.json"):
+        assert ww.cache_gate("work", limpo + [n]) == [n], n
+    assert ww.cache_gate("test", ["stream_test.json", "clips_pos_test.npz"]) == []
+    assert ww.cache_gate("test", ["stream_test.json", "feat_pos.npy", "stamp.json"]) == ["feat_pos.npy", "stamp.json"]
+
+
+# ---------------------------------------------------------------- hashes contra o report.json da origem
+def _relatorio_de(pasta, **chaves):
+    os.makedirs(pasta, exist_ok=True)
+    with open(os.path.join(pasta, "report.json"), "w", encoding="utf-8") as f:
+        json.dump(chaves, f, indent=1)
+
+
+def _shards_do_work(base, split):
+    return {os.path.basename(p): ww.sha256_file(p) for p in ww.stream_shard_files(split)}
+
+
+def test_hash_dev_confere_cada_shard_com_o_report_do_wwcache(monkeypatch, tmp_path):
+    base = str(tmp_path / "run")
+    _work_de_um_run_completo(monkeypatch, base)
+    origem = str(tmp_path / "origem")
+    certo = {"val": _shards_do_work(base, "val"), "fixture": {}}
+    _relatorio_de(origem, shards_sha256=certo)
+    assert ww.cache_verify("dev", origem) == []
+    errado = {"val": dict(certo["val"])}
+    nome = sorted(errado["val"])[1]
+    errado["val"][nome] = "0" * 64
+    _relatorio_de(origem, shards_sha256=errado)
+    assert [nome in p for p in ww.cache_verify("dev", origem)] == [True]
+    del errado["val"][nome]  # um shard que o report não lista também é diferença
+    _relatorio_de(origem, shards_sha256=errado)
+    assert len(ww.cache_verify("dev", origem)) == 1
+    os.remove(os.path.join(origem, "report.json"))  # sem report não há como conferir
+    assert ww.cache_verify("dev", origem)
+
+
+def test_hash_do_teste_le_so_os_shards_de_teste(monkeypatch, tmp_path):
+    base = str(tmp_path / "run")
+    _work_de_um_run_completo(monkeypatch, base)
+    origem = str(tmp_path / "r0")
+    _relatorio_de(origem, shards_sha256={"val": {"x": "0" * 64}, "test": _shards_do_work(base, "test")})
+    assert ww.cache_verify("test", origem) == []
+    _relatorio_de(origem, shards_sha256={"val": {}, "test": {n: "1" * 64 for n in _shards_do_work(base, "test")}})
+    assert len(ww.cache_verify("test", origem)) == 3  # 50 s em shards de 20 s
+
+
+def test_hash_da_cabeca_e_do_onnx_contra_o_wwhead(monkeypatch, tmp_path):
+    base = str(tmp_path / "run")
+    os.makedirs(os.path.join(base, "out"))
+    monkeypatch.setattr(ww, "ROOT", base)
+    for nome, conteudo in (("head.pt", b"cabeca"), (f"{ww.NAME}.onnx", b"onnx")):
+        with open(os.path.join(base, "out", nome), "wb") as f:
+            f.write(conteudo)
+    origem = str(tmp_path / "escolhida")
+    h, o = (hashlib.sha256(b).hexdigest() for b in (b"cabeca", b"onnx"))
+    _relatorio_de(origem, head_sha256=h, onnx_sha256=o)
+    assert ww.cache_verify("head", origem) == []
+    _relatorio_de(origem, head_sha256="0" * 64, onnx_sha256=o)
+    assert len(ww.cache_verify("head", origem)) == 1
+    _relatorio_de(origem, head_sha256=h, onnx_sha256="0" * 64)
+    assert len(ww.cache_verify("head", origem)) == 1
+
+
+def test_subcomando_cache_imprime_os_membros_e_sai_com_1_quando_ha_diferenca(monkeypatch, tmp_path, capsys):
+    base = str(tmp_path / "run")
+    _work_de_um_run_completo(monkeypatch, base)
+    monkeypatch.setattr(ww, "DEV_ONLY", False)  # `main` troca a global; o monkeypatch a devolve ao fim
+    for argv, entrada, saida in (
+            (["cache", "members", "test"], "", 0),
+            (["cache", "gate", "work"], "stamp.json\nclips_pos_val.npz\n", 0),
+            (["cache", "gate", "work"], "stamp.json\nstream_test.json\n", 1),
+            (["cache", "gate", "test"], "stream_test.json\nstamp.json\n", 1),
+            (["cache", "verify", "dev", str(tmp_path / "sem-report")], "", 1)):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(entrada))
+        with pytest.raises(SystemExit) as e:
+            ww.main(argv + ["--small", "--dev-only"])
+        assert e.value.code == saida, argv
+    saida_stdout = capsys.readouterr().out
+    assert "stream_test.json" in saida_stdout.splitlines()  # o `members test` imprimiu um nome por linha
 
 
 # ---------------------------------------------------------------- sample

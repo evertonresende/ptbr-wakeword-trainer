@@ -2178,6 +2178,111 @@ def cmd_drop(small):
     return drop
 
 
+# ---------------------------------------------------------------- o que cada tar leva e o que se confere
+_STREAM_BASE = re.compile(r"^stream_([a-z]+)[._]")
+_STREAM_EXTRA = re.compile(r"^stream_[a-z]+_extra_\d+\.npz$")
+_SHARD_NAME = re.compile(r"^stream_[A-Za-z0-9_]+\.npz$")
+
+
+def _published_names(split, present):
+    """Os shards que o manifesto do split cita, se ele publica: legível, com nomes de shard e todos presentes.
+
+    É a regra de `stream_shard_files`, sobre a lista de nomes. Qualquer outra coisa (manifesto
+    ausente, ilegível, vazio, com caminho ou citando arquivo que falta) não publica nada.
+    """
+    man = f"stream_{split}.json"
+    if man not in present:
+        return None
+    try:
+        with open(path("work", man), encoding="utf-8") as f:
+            names = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if (not isinstance(names, list) or not names
+            or not all(isinstance(n, str) and _SHARD_NAME.match(n) and n in present for n in names)):
+        return None
+    return names
+
+
+def cache_members(kind):
+    """Os arquivos de work/ de `work.tar` (kind `work`) ou de `test.tar` (kind `test`).
+
+    Cada stream base leva o manifesto e só os shards que ele cita: geração sem referência,
+    `.emb.npz` e temporários de publicação interrompida ficam de fora dos dois tars. O arquivo
+    único do cache v1 vale quando é o único cache publicado do split. Os demais arquivos seguem a
+    divisão do teste (`is_test_artifact`): o oficial vai só no `test.tar`.
+    """
+    present = {n for n in os.listdir(path("work")) if os.path.isfile(path("work", n)) and ".tmp" not in n}
+    out, splits = [], set()
+    for n in sorted(present):
+        m = _STREAM_BASE.match(n)
+        if m and not _STREAM_EXTRA.match(n):
+            splits.add(m.group(1))
+        elif (kind == "test") == is_test_artifact(n):
+            out.append(n)
+    for split in sorted(splits):
+        names = _published_names(split, present)
+        group = ([f"stream_{split}.json"] + names if names
+                 else [f"stream_{split}.npz"] if f"stream_{split}.npz" in present else [])
+        if group and (kind == "test") == is_test_artifact(group[0]):
+            out += group
+    return sorted(out)
+
+
+def cache_gate(kind, members):
+    """Os membros de um tar que não podem estar nele: nome de teste num `work.tar`, o resto num `test.tar`."""
+    return [n for n in members if is_test_artifact(n) == (kind == "work")]
+
+
+def cache_verify(kind, folder):
+    """Confere o que a flag restaurou contra o `report.json` da pasta de origem; devolve as diferenças.
+
+    `dev` (WW_CACHE): os shards do dev e do fixture; `test` (WW_TEST_CACHE): os do teste; `head`
+    (WW_HEAD): a `head.pt` e o ONNX de out/. Sem `report.json` legível, não há como conferir.
+    """
+    try:
+        with open(os.path.join(folder, "report.json"), encoding="utf-8") as f:
+            rep = json.load(f)
+    except (OSError, ValueError):
+        return [f"sem report.json legível em {folder}"]
+    probs = []
+    if kind == "head":
+        for key, fn in (("head_sha256", path("out", "head.pt")), ("onnx_sha256", path("out", f"{NAME}.onnx"))):
+            try:
+                if rep.get(key) != sha256_file(fn):
+                    probs.append(f"{os.path.basename(fn)}: sha256 diferente do {key} do report")
+            except OSError as e:
+                probs.append(f"{os.path.basename(fn)}: {e.strerror}")
+        return probs
+    for split in ("val", "fixture") if kind == "dev" else ("test",):
+        want = (rep.get("shards_sha256") or {}).get(split) or {}
+        for fn in stream_shard_files(split):
+            n = os.path.basename(fn)
+            if want.get(n) != sha256_file(fn):
+                probs.append(f"{n}: sha256 que o report não lista ou lista diferente")
+    return probs
+
+
+def cmd_cache(sub, rest):
+    """`ww.py cache members <work|test>`, `gate <work|test>` (nomes em stdin) e `verify <dev|test|head> <pasta>`.
+
+    Quem restaura e empacota (run_all.sh) usa o tar e o sha256sum; estas decisões leem JSON.
+    Sai com 1 quando há o que apontar.
+    """
+    if sub == "members":
+        print("\n".join(cache_members(rest[0])))
+        return 0
+    if sub == "gate":
+        bad = cache_gate(rest[0], [l.strip() for l in sys.stdin if l.strip()])
+    elif sub == "verify":
+        bad = cache_verify(rest[0], rest[1])
+    else:
+        sys.exit(f"cache: subcomando desconhecido: {sub}")
+    for b in bad:
+        print(b, file=sys.stderr)
+    return 1 if bad else 0
+
+
 # ---------------------------------------------------------------- stamp
 def check_stamp(word, small, stamp=None):
     """Registra em `work/stamp.json` qual palavra e qual `--small` fizeram este work/.
@@ -2203,8 +2308,9 @@ def check_stamp(word, small, stamp=None):
 def main(argv=None):
     global PART, DEV_ONLY
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["data", "gen", "feats", "train", "eval", "all", "real", "drop"])
+    ap.add_argument("cmd", choices=["data", "gen", "feats", "train", "eval", "all", "real", "drop", "cache"])
     ap.add_argument("arg", nargs="?")
+    ap.add_argument("rest", nargs="*")
     ap.add_argument("--small", action="store_true")
     ap.add_argument("--dev-only", action="store_true",
                     help="sem caminho de teste: o gen não faz clipe de teste e o eval não monta nem lê stream de teste")
@@ -2217,6 +2323,8 @@ def main(argv=None):
     if a.cmd == "real":
         cmd_real(a.arg)
         return
+    if a.cmd == "cache":  # decisões de quem empacota e restaura work/; roda antes de existir o stamp
+        sys.exit(cmd_cache(a.arg, a.rest))
     # work/ e out/ guardam o que já foi feito e as etapas pulam o que existe: outra palavra (ou --small)
     # por cima treinaria com as falas velhas sem avisar.
     check_stamp(WORD, a.small)
