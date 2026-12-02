@@ -274,6 +274,103 @@ def test_streams_cache_v2_mantem_a_voz_de_cada_evento(tmp_path=None):
         ww.ROOT, ww.speech_files = raiz, fala
 
 
+DIAG = """
+import json, runpy, sys, types
+sys.path.insert(0, RAIZ)
+import numpy as np
+import ww
+ww.ROOT = BASE
+ww.speech_files = lambda role, small: FUNDO
+torch = types.ModuleType("torch")  # diag importa; o head e a nota em lote são falsos
+torch.load = lambda fn: {}
+sys.modules["torch"] = torch
+ww.build_head = lambda: types.SimpleNamespace(load_state_dict=lambda sd: None, eval=lambda: None)
+ww.batch_scores = lambda net, emb, times: (np.load(BASE + "/sc.npy"), times[15:])
+sys.argv = ["diag.py", "val"]
+runpy.run_path(RAIZ + "/diag.py", run_name="__main__")
+"""
+
+
+def _diag_saida(base, com_voz, fundo=("a.wav", "b.wav", "c.wav"), itens=None):
+    """Roda o `diag.py` pela entrada principal (o bloco `__main__`) e devolve a saída.
+
+    `itens`, se dado, é a ordem já montada num `work/` existente: a chamada não o refaz.
+    """
+    import subprocess
+    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    items = itens if itens is not None else _cache(base, com_voz=com_voz, com_clipes=True)
+    work = os.path.join(base, "work")
+    os.makedirs(os.path.join(base, "out"), exist_ok=True)
+    json.dump({"val": {"thr": 0.5, "patience": 1}}, open(os.path.join(base, "out", "val_pick.json"), "w"))
+    # Um disparo no meio da primeira palavra e outro no meio da primeira parecida.
+    tempos = np.load(os.path.join(work, "stream_val.npz"))["times"][15:]
+    sc = np.zeros(len(tempos), np.float32)
+    for kind in ("pos", "neg"):
+        inicio = next(t for k, _, _, t in items if k == kind)
+        sc[int(np.argmin(np.abs(tempos - (inicio + 0.5))))] = 1.0
+    np.save(os.path.join(base, "sc.npy"), sc)
+    drv = os.path.join(base, "drv.py")
+    with open(drv, "w") as f:
+        f.write("RAIZ = %r\nBASE = %r\nFUNDO = %r\n" % (raiz, base, list(fundo)) + DIAG)
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    r = subprocess.run([sys.executable, drv], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+def test_diag_main_le_os_dois_formatos_de_evento(tmp_path=None):
+    # A entrada principal do diag tem que rodar com eventos de 3 campos (cache v1) e de 4.
+    # Com a voz gravada, ela aparece e a parecida que disparou vem pelo texto; num cache v1 a
+    # ordem não é confirmável, então a voz fica indisponível e o placar sai igual.
+    base = str(tmp_path) if tmp_path else tempfile.mkdtemp()
+    raiz, fala = ww.ROOT, ww.speech_files
+    ww.ROOT = base
+    ww.speech_files = lambda role, small: ["a.wav", "b.wav", "c.wav"]
+    try:
+        itens = _cache(base, com_clipes=True)  # a ordem dos eventos, igual nos dois formatos
+        j_neg = next(j for k, _, j, _ in itens if k == "neg")
+        texto = f"neg{j_neg}"
+        novo = _diag_saida(base, com_voz=True, fundo=("a.wav", "b.wav", "c.wav"))
+        velho = _diag_saida(base, com_voz=False)
+        placar = [l for l in novo.splitlines() if "limiar 0.5" in l]
+        assert placar and placar == [l for l in velho.splitlines() if "limiar 0.5" in l]
+        assert "recall 25.0%" in placar[0]
+        assert "kokoro:af_nicole" in novo and "voz não confirmada" not in novo
+        assert f"{texto} 1/1" in novo
+        # Sem voz gravada não há contra o que conferir a ordem: nada de voz nem de texto.
+        assert "voz não confirmada" in velho and "kokoro:" not in velho
+        assert "parecidas que dispararam" not in velho and texto not in velho
+    finally:
+        ww.ROOT, ww.speech_files = raiz, fala
+
+
+def test_diag_nao_atribui_texto_quando_a_ordem_nao_bate(tmp_path=None):
+    # Voz gravada no stream, mas os clipes no disco vieram de outro `gen`: a retomada daria
+    # outra voz para o mesmo evento. A voz gravada continua valendo; o texto de cada parecida
+    # não pode sair de uma ordem que não bate com ela.
+    base = str(tmp_path) if tmp_path else tempfile.mkdtemp()
+    raiz, fala = ww.ROOT, ww.speech_files
+    ww.ROOT = base
+    ww.speech_files = lambda role, small: ["a.wav", "b.wav", "c.wav"]
+    try:
+        itens = _cache(base, com_voz=True, com_clipes=True)
+        j_neg = next(j for k, _, j, _ in itens if k == "neg")
+        texto = f"neg{j_neg}"
+        # A voz de cada fala troca no arquivo, mas as contagens por tipo não: a retomada
+        # encontra os mesmos tipos na mesma ordem, com outras vozes.
+        for kind in ("pos", "neg", "sent"):
+            fn = os.path.join(base, "work", f"clips_{kind}_val.npz")
+            d = dict(np.load(fn))
+            d["who"] = np.array([f"outra:v{i}" for i in range(len(d["who"]))])
+            np.savez(fn, **d)
+        novo = _diag_saida(base, com_voz=True, itens=itens)
+        assert "outra:v" not in novo  # a voz gravada é a que vale
+        assert "kokoro:af_nicole" in novo and "ordem dos eventos não confirmada" in novo
+        assert "parecidas que dispararam" not in novo and texto not in novo
+    finally:
+        ww.ROOT, ww.speech_files = raiz, fala
+
+
 def test_diag_conta_pela_voz_gravada():
     argv = sys.argv
     sys.argv = ["diag.py", "test"]
