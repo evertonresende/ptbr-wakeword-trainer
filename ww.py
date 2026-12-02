@@ -1064,25 +1064,21 @@ def parallel_windows(items, stride, pad=0, seed=0, per_job=100):
     return (np.concatenate(parts) if parts else np.zeros((0, 16, 96), np.float16)), times
 
 
-def source_time_split(items, wall_s):
+def source_time_split(totals, wall_s):
     """Divide o tempo de parede da passada de fala pela fração do tempo de processamento.
 
-    `items` é [(fonte, segundos de processamento medidos)]. As fontes rodam ao mesmo tempo, e a
-    parte de cada uma é `wall_s` × a fração dela na soma dos tempos de processamento. A última
-    recebe o resto, para as partes fecharem exatamente o tempo de parede.
+    `totals` é `{fonte: {"files": arquivos, "seconds": segundos de processamento medidos}}`,
+    já somado sobre os jobs. As fontes rodam ao mesmo tempo, e a parte de cada uma é `wall_s` ×
+    a fração dela na soma dos tempos de processamento. A última recebe o resto, para as partes
+    fecharem exatamente o tempo de parede. A contagem de arquivos sai como veio.
     """
-    totals = {}
-    for src, sec in items:
-        d = totals.setdefault(src, {"files": 0, "seconds": 0.0})
-        d["files"] += 1
-        d["seconds"] += float(sec)
     total = sum(d["seconds"] for d in totals.values())
     out, acc, keys = {}, 0.0, list(totals)
     for i, src in enumerate(keys):
         d = totals[src]
         part = wall_s * (d["seconds"] / total) if total > 0 and i < len(keys) - 1 else (wall_s - acc if total > 0 else 0.0)
         acc += part
-        out[src] = {"files": d["files"], "seconds": d["seconds"], "part_s": part}
+        out[src] = {"files": int(d["files"]), "seconds": float(d["seconds"]), "part_s": part}
     return out
 
 
@@ -1107,7 +1103,7 @@ def cmd_feats(small, only=None):
         wall = time.time() - t0
         # Cada fonte entra pela fração do tempo de processamento dela: os jobs das fontes
         # correm juntos, então o tempo de parede segue o que cada fonte custou, não o áudio.
-        split = source_time_split([(src, d["seconds"]) for src, d in secs.items()], wall)
+        split = source_time_split(secs, wall)
         for src, d in split.items():
             p(f"  fala {src}: {d['files']} arquivos, {d['seconds']:.0f}s de processamento, "
               f"{d['part_s']:.0f}s da passada em {wall:.0f}s")
