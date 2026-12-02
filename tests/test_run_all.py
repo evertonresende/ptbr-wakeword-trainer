@@ -478,8 +478,9 @@ def fazer_tar_com(tar, itens):
                 info.size = len(dados)
                 t.addfile(info, io.BytesIO(dados))
                 continue
-            info.type = {"link": tarfile.SYMTYPE, "hard": tarfile.LNKTYPE, "dir": tarfile.DIRTYPE}[tipo]
-            info.linkname = dados if tipo != "dir" else ""
+            info.type = {"link": tarfile.SYMTYPE, "hard": tarfile.LNKTYPE, "dir": tarfile.DIRTYPE,
+                         "chr": tarfile.CHRTYPE, "blk": tarfile.BLKTYPE, "fifo": tarfile.FIFOTYPE}[tipo]
+            info.linkname = dados if tipo in ("link", "hard") else ""
             t.addfile(info)
     with open(tar, "rb") as f:
         sha = sha_de(f.read())
@@ -649,6 +650,10 @@ def test_tar_com_link_ou_caminho_que_nao_e_plano_para_antes_de_extrair(tmp_path)
             "caminho com ..": [("../fora.txt", "arq", b"x")],
             "subpasta": [("sub/" + bom, "arq", b"x")],
             "pasta": [("sub", "dir", "")],
+            # nome válido para o tar: só o tipo do cabeçalho é o que sobra para recusar
+            "dispositivo chr": [(alvo, "chr", "")],
+            "dispositivo blk": [(alvo, "blk", "")],
+            "fifo": [(alvo, "fifo", "")],
         }
         for caso, ruim in casos.items():
             base, origem = str(tmp_path / f"run-{flag}-{caso}"), str(tmp_path / f"origem-{flag}-{caso}")

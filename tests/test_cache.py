@@ -586,7 +586,8 @@ def _tar_de(tar, itens):
                 info.size = len(dados)
                 t.addfile(info, io.BytesIO(dados))
             else:
-                info.type = {"link": tarfile.SYMTYPE, "hard": tarfile.LNKTYPE, "dir": tarfile.DIRTYPE}[tipo]
+                info.type = {"link": tarfile.SYMTYPE, "hard": tarfile.LNKTYPE, "dir": tarfile.DIRTYPE,
+                             "chr": tarfile.CHRTYPE, "blk": tarfile.BLKTYPE, "fifo": tarfile.FIFOTYPE}[tipo]
                 info.linkname = dados
                 t.addfile(info)
 
@@ -608,6 +609,17 @@ def test_confere_o_tar_pelo_tipo_e_pelo_nome_antes_de_extrair(tmp_path):
     with open(tar, "wb") as f:
         f.write(b"isto nao e um tar" * 100)
     assert ww.cache_check("work", tar)  # ilegível
+
+
+def test_membro_de_dispositivo_ou_fifo_e_recusado_nos_dois_tars(tmp_path):
+    # O nome é válido para o tar (plano, e do tar certo): só o tipo do cabeçalho é o que sobra para recusar.
+    tar = str(tmp_path / "t.tar")
+    for kind, bom, nome in (("work", "stamp.json", "clips_pos_val.npz"), ("test", "stream_test.json", "clips_pos_test.npz")):
+        _tar_de(tar, [(bom, "arq", b"x"), (nome, "arq", b"x")])
+        assert ww.cache_check(kind, tar) == [], kind  # o controle: os mesmos nomes, como arquivos
+        for tipo in ("chr", "blk", "fifo"):
+            _tar_de(tar, [(bom, "arq", b"x"), (nome, tipo, "")])
+            assert [nome in p and "arquivo regular" in p for p in ww.cache_check(kind, tar)] == [True], (kind, tipo)
 
 
 # ---------------------------------------------------------------- hashes contra o report.json da origem
