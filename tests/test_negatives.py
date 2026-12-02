@@ -319,6 +319,32 @@ def test_registro_de_dois_campos_vale_com_tab_ou_espacos(tmp_path):
     assert kept is True and sorted(os.path.basename(f) for f in music) == ["m0.wav", "m1.wav", "m2.wav"]
 
 
+def test_coluna_vazia_conta_na_forma_do_registro(tmp_path):
+    # Rodada 3: o leitor tirava as colunas vazias antes de contar, e `nome<TAB>CC BY 4.0<TAB>`
+    # (três colunas, a última vazia) virava nome e licença: um título valia como licença. A
+    # coluna vazia conta no fim, no meio ou só com espaços, com tab ou com dois espaços; nenhuma
+    # dessas linhas tem licença verificável, e a música inteira cai, com os ruídos mantidos.
+    ruins = ["music/m3.wav\tCC BY 4.0\t", "music/m3.wav\t\tCC BY 4.0", "music/m3.wav\tCC BY 4.0\t \t",
+             "music/m3.wav\t \tCC BY 4.0", "music/m3.wav  CC BY 4.0  "]
+    for i, ruim in enumerate(ruins):
+        base = str(tmp_path / f"vazia{i}")
+        musan = _musan_tree(base, {})
+        with open(os.path.join(musan, "LICENSE.txt"), "w", encoding="utf-8") as f:
+            f.write("".join(f"music/m{j}.wav\tCC BY 4.0\n" for j in range(3)) + ruim + "\n")
+        with _Root(base, _fake_seconds):
+            music, noise, kept = ww._musan_files()
+        assert music == [] and kept is False and len(noise) == 4, repr(ruim)
+    # O contraponto: nome e licença, separados por um espaço, por dois ou por um tab, valem.
+    base = str(tmp_path / "valida")
+    musan = _musan_tree(base, {})
+    with open(os.path.join(musan, "LICENSE.txt"), "w", encoding="utf-8") as f:
+        f.write("music/m0.wav CC BY 4.0\nmusic/m1.wav  CC BY 4.0\nmusic/m2.wav\tCC BY 4.0\n"
+                "music/m3.wav CC BY 4.0 \n")
+    with _Root(base, _fake_seconds):
+        music, noise, kept = ww._musan_files()
+    assert kept is True and len(music) == 4 and len(noise) == 4
+
+
 def test_registro_pela_chave_sem_extensao(tmp_path):
     # A chave do registro pode ser o nome sem extensão.
     base = str(tmp_path)

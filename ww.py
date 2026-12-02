@@ -518,6 +518,7 @@ _LICENSE_LABEL = re.compile(r"licen[cs]e\s*[:=]\s*(.*)", re.IGNORECASE)
 def _musan_license_field(fields):
     """O campo de licença de um registro (os campos depois do nome), ou "" quando não é inequívoco.
 
+    Os campos chegam contados com os vazios (`_musan_record`): um campo vazio é um campo.
     Dois formatos de nota são conhecidos: nome e licença, só (um campo), e registro com campos
     a mais em que o da licença leva o rótulo `license:` ou `license=` (um só). Em qualquer outro
     caso nenhuma coluna é sabida como a da licença, e procurar "a que parece licença" lê o
@@ -528,6 +529,32 @@ def _musan_license_field(fields):
     if len(labeled) == 1:
         return labeled[0]
     return fields[0] if len(fields) == 1 and not labeled else ""
+
+
+def _musan_record(line):
+    """(nome, licença) de uma linha de nota, ou None quando a linha não é um registro.
+
+    As colunas são contadas com as vazias, antes de qualquer leitura da licença:
+    - linha com tab: cada tab separa uma coluna, e `nome<TAB>CC BY 4.0<TAB>` tem três;
+    - linha sem tab, com dois espaços ou mais em sequência: cada sequência separa uma coluna, e
+      a sequência no fim da linha deixa uma coluna vazia;
+    - linha sem tab nem espaço duplo: o nome, um espaço e o resto da linha, numa coluna só.
+    Só esses formatos são lidos; neles, `_musan_license_field` decide a licença. Um registro sem
+    nome na primeira coluna não é registro, e a faixa fica sem nota.
+    """
+    s = line.rstrip("\r\n")
+    if not s.strip() or s.lstrip().startswith("#"):
+        return None
+    if "\t" in s:
+        cols = s.split("\t")
+    else:
+        cols = re.split(r" {2,}", s)
+        if len(cols) == 1:
+            cols = s.split(" ", 1)
+    cols = [c.strip().strip("\"'") for c in cols]
+    if len(cols) < 2 or not cols[0]:
+        return None
+    return cols[0], _musan_license_field(cols[1:])
 
 
 def _musan_license_map():
@@ -543,16 +570,10 @@ def _musan_license_map():
         except OSError:
             continue
         for line in lines:
-            s = line.strip().strip("\"'")
-            if not s or s.startswith("#"):
+            rec = _musan_record(line)
+            if rec is None:
                 continue
-            parts = [x.strip() for x in re.split(r"\t+|\s{2,}", s) if x.strip()]
-            if len(parts) < 2:
-                parts = s.split(None, 1)
-            if len(parts) < 2:
-                continue
-            name = parts[0].strip("\"'")
-            lic = _musan_license_field([x.strip("\"'") for x in parts[1:]])
+            name, lic = rec
             base = os.path.basename(name)
             for key in (name, base, os.path.splitext(base)[0]):
                 out.setdefault(key, lic)
