@@ -4,7 +4,8 @@
 # Uma célula que estoura o tempo não mata o treino. Progresso em stage.txt; log por etapa em *.log.
 # GEN_PARTS = processos de TTS em paralelo na mesma GPU (padrão 3).
 # WW_SMALL=1 = versão pequena: --small em toda chamada do ww.py (o work/ fica marcado como small).
-# WW_SAVE=<pasta> = copia para lá o que sobrevive ao runtime, no fim e também numa falha.
+# WW_SAVE=<pasta> = copia para lá o que sobrevive ao runtime, no fim e também quando o run falha. Nunca pode ser a
+#   pasta de WW_CACHE, WW_TEST_CACHE ou WW_HEAD (recusa logo no começo, sem tocar nela).
 #   Também empacota work/ em $WW_SAVE/work.tar (depois do feats e do eval) e, na execução completa, os
 #   artefatos oficiais do teste em $WW_SAVE/test.tar, cada um com o .sha256 ao lado.
 # WW_DEV_ONLY=1 = --dev-only em toda chamada do ww.py: sem caminho de teste (sem sample, sem test.tar).
@@ -37,6 +38,16 @@ die() { echo "$*" >&2; st "FAILED ($*)"; kill $(jobs -p) 2>/dev/null || true; sa
 # código real da etapa (sem o `exit`, o status vira o da última linha do trap).
 on_err() { rc=$?; st "FAILED (exit $rc), veja os *.log"; kill $(jobs -p) 2>/dev/null || true; save; exit "$rc"; }
 trap on_err ERR
+# A pasta de save nunca é pasta de origem deste run (WW_CACHE, WW_TEST_CACHE, WW_HEAD): nem pelo mesmo
+# caminho, nem por um link, nem por um caminho com `..`. Esta recusa vem antes de tudo (do setup e de toda
+# outra recusa) e sem o save(), que copiaria o stage.txt e os logs para dentro da pasta que não pode mudar.
+if [ -n "${WW_SAVE:-}" ]; then
+  for src in "${WW_CACHE:-}" "${WW_TEST_CACHE:-}" "${WW_HEAD:-}"; do
+    if [ -n "$src" ] && { [ "$(realpath -m "$src")" = "$(realpath -m "$WW_SAVE")" ] || [ "$src" -ef "$WW_SAVE" ]; }; then
+      st "FAILED (WW_SAVE é pasta de origem deste run: $src)"; echo "WW_SAVE não pode ser pasta de origem" >&2; exit 1
+    fi
+  done
+fi
 SMALL=()
 if [ "${WW_SMALL:-}" = "1" ]; then SMALL=(--small); fi
 DEV=()
@@ -118,12 +129,6 @@ PY
 if [ -n "${WW_TEST_CACHE:-}" ] && { [ "$small" = 1 ] || [ "$dev" = 1 ]; }; then
   die "WW_TEST_CACHE não vale com WW_SMALL nem com WW_DEV_ONLY: o teste oficial não entra aqui"
 fi
-for src in "${WW_CACHE:-}" "${WW_TEST_CACHE:-}"; do
-  if [ -n "$src" ] && [ -n "${WW_SAVE:-}" ] && [ "$(realpath -m "$src")" = "$(realpath -m "$WW_SAVE")" ]; then
-    # sem o save(): ele copiaria os logs deste run para dentro da pasta que não pode mudar
-    st "FAILED (WW_SAVE é a pasta que este run restaura: $src)"; echo "WW_SAVE não pode ser a pasta restaurada" >&2; exit 1
-  fi
-done
 cache_sha=none; test_cache_sha=none
 if [ -n "${WW_CACHE:-}" ]; then
   st cache

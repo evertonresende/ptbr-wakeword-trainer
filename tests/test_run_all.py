@@ -497,6 +497,39 @@ def test_wwsave_igual_a_pasta_restaurada_recusa(tmp_path):
     assert chamadas(base) == []
 
 
+def test_wwsave_igual_a_qualquer_origem_recusa_antes_de_salvar(tmp_path):
+    # A origem de cada flag (cache, test_cache, head) nunca é a pasta de save: nem pelo mesmo caminho, nem por
+    # um link, nem por um caminho com `..`. A recusa vem antes de qualquer `save()`, também quando outra
+    # flag já seria recusada (WW_TEST_CACHE com WW_DEV_ONLY): a origem fica byte a byte como estava.
+    for flag in ("cache", "test_cache", "head"):
+        for forma in ("igual", "alias", "com ..", "relativo"):
+            for incompativel in (False, True):
+                nome = f"{flag}-{forma.replace(' ', '')}-{int(incompativel)}"
+                base, origem = str(tmp_path / f"run-{nome}"), str(tmp_path / f"origem-{nome}")
+                montar(base)
+                os.makedirs(origem)
+                fazer_tar(os.path.join(origem, "work.tar"), {"stamp.json": b"{}"})
+                fazer_tar(os.path.join(origem, "test.tar"), {"clips_pos_test.npz": b"t"})
+                for n, d in (("head.pt", b"cabeca"), ("jabuti.onnx", b"onnx"), ("report.json", b"{}")):
+                    with open(os.path.join(origem, n), "wb") as f:
+                        f.write(d)
+                antes = {n: open(os.path.join(origem, n), "rb").read() for n in lista(origem)}
+                destino = {"igual": origem, "com ..": os.path.join(origem, "..", os.path.basename(origem)),
+                           "alias": str(tmp_path / f"alias-{nome}"),
+                           "relativo": os.path.relpath(origem, base)}[forma]
+                if forma == "alias":
+                    os.symlink(origem, destino)
+                extra = {flag: origem}
+                if incompativel:  # a recusa das flags incompatíveis chamava o save() antes de olhar a origem
+                    outro = str(tmp_path / f"outro-{nome}")
+                    os.makedirs(outro)
+                    extra.update(dev_only=True, **({} if flag == "test_cache" else {"test_cache": outro}))
+                r = rodar(base, save=destino, **extra)
+                assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), nome
+                assert chamadas(base) == [], nome
+                assert {n: open(os.path.join(origem, n), "rb").read() for n in lista(origem)} == antes, nome
+
+
 def test_work_tar_com_nome_de_teste_para_antes_de_extrair_em_todos_os_modos(tmp_path):
     for i, (small, dev) in enumerate(((False, False), (True, False), (False, True), (True, True))):
         base, origem, destino = (str(tmp_path / f"{n}{i}") for n in ("run", "origem", "save"))
