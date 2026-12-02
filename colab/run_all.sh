@@ -50,8 +50,8 @@ trap on_err ERR
 # ser pasta de origem deste run (WW_CACHE, WW_TEST_CACHE, WW_HEAD), nem pelo mesmo caminho, nem por um link, nem
 # por um caminho com `..`; a pasta da execução também não pode estar dentro de qualquer origem, nem ser o save. Vem
 # antes do setup e de toda outra recusa, e sem o save(), que copiaria o stage.txt e os logs para dentro da pasta
-# que não pode mudar. Quando a própria pasta da execução é protegida, o FAILED sai só no stderr: o
-# stage.txt e o run_info.txt dela são da origem.
+# que não pode mudar. O FAILED, com o motivo, sai sempre no stderr; quando a própria pasta da execução é
+# protegida, só nele: o stage.txt e o run_info.txt dela são da origem.
 same() { [ "$(realpath -m "$1")" = "$(realpath -m "$2")" ] || [ "$1" -ef "$2" ]; }
 inside() { local a b; a=$(realpath -m "$1"); b=$(realpath -m "$2"); case "$a/" in "$b"/*) return 0;; esac; return 1; }
 why=; here_ok=1
@@ -66,7 +66,7 @@ if [ -z "$why" ] && [ -n "${WW_SAVE:-}" ] && same "$WW_SAVE" "$PWD"; then
   why="WW_SAVE é a pasta da execução"; here_ok=0
 fi
 if [ -n "$why" ]; then
-  echo "$why" >&2
+  echo "FAILED ($why)" >&2
   if [ "$here_ok" = 1 ]; then rm -f stage.txt run_info.txt; st "FAILED ($why)"; fi
   exit 1
 fi

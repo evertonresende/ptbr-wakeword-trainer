@@ -728,6 +728,7 @@ def test_wwsave_igual_a_qualquer_origem_recusa_antes_de_salvar(tmp_path):
                     extra.update(dev_only=True, **({} if flag == "test_cache" else {"test_cache": outro}))
                 r = rodar(base, save=destino, **extra)
                 assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), nome
+                assert "FAILED" in r.stderr, (nome, r.stderr)
                 assert chamadas(base) == [], nome
                 assert {n: open(os.path.join(origem, n), "rb").read() for n in lista(origem)} == antes, nome
 
@@ -760,10 +761,10 @@ def test_pasta_da_execucao_que_e_origem_ou_destino_recusa_sem_escrever_nada(tmp_
                  "origem relativa": dict(save=os.path.relpath(dono, base), head=os.path.relpath(dono, base), **incompativel),
                  "dentro da origem": dict(save=livre, head=dono),
                  "o save é a pasta da execução": dict(save=dono)}[forma]
-        antes = arvore(dono)
+        antes = arvore(str(raiz))
         r = rodar(base, **extra)
-        assert r.returncode != 0 and r.stderr.strip(), (forma, r.stderr)  # o FAILED sai no stderr
-        assert arvore(dono) == antes, forma  # nem um arquivo a mais, a menos ou trocado
+        assert r.returncode != 0 and "FAILED" in r.stderr, (forma, r.stderr)  # o FAILED, com o motivo, sai no stderr
+        assert arvore(str(raiz)) == antes, forma  # nem um arquivo a mais, a menos ou trocado, em nenhuma pasta
         assert not os.path.exists(livre), forma
         assert not os.path.exists(os.path.join(base, "chamadas.txt")), forma  # o python não rodou
 
