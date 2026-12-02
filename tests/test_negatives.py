@@ -1000,78 +1000,6 @@ def test_paciencia_chega_as_curvas():
     assert {r["patience"] for r in cv} == set(ww.PATIENCES)
 
 
-class _FakeTensor:
-    """Só o que `batch_scores` usa de um tensor: `squeeze(1).cpu().numpy()`."""
-
-    def __init__(self, a):
-        self.a = a
-
-    def squeeze(self, axis):
-        return self
-
-    def cpu(self):
-        return self
-
-    def numpy(self):
-        return self.a
-
-
-def test_avaliacao_usa_a_paciencia_escolhida_na_validacao(tmp_path):
-    # `cmd_eval` guarda a paciência da validação e a repassa ao placar do streaming oficial.
-    usadas = []
-    antigos = (ww.streams, ww.build_head, ww.curves, ww.pick, ww.score_stream,
-               ww.model_scores_shards, ww.shards_sha256, ww.path, ww._source_report)
-    st = {"val": {"emb": np.zeros((20, 96), np.float32), "times": np.arange(20) * DT,
-                  "events": [], "hours": 1.0, "sources": None, "shards": []},
-          "test": {"emb": np.zeros((20, 96), np.float32), "times": np.arange(20) * DT,
-                   "events": [], "hours": 1.0, "sources": None, "shards": ["/x"]}}
-    resultado = {"thr": 0.8, "patience": 3, "fa_per_h": 0.1, "recall": 0.5, "fa_by_source": {},
-                 "hard_neg_fired": 0.0, "listen_h": 1.0, "hours": 1.0, "n_pos": 0, "n_hard_neg": 0,
-                 "fa_real_speech": 0, "fa_tts_sentences": 0}
-
-    def fake_streams(small, splits=("val", "test"), with_x=False):
-        return {k: dict(v) for k, v in st.items()}
-
-    class _Net:
-        def load_state_dict(self, sd):
-            pass
-
-        def eval(self):
-            pass
-
-    def fake_score(sc, times, events, dur_h, thr, tol=1.0, patience=1, sources=None):
-        usadas.append(patience)
-        return {"thr": thr, "patience": patience, "recall": 0.0, "fa_per_h": 0.0,
-                "listen_h": dur_h, "hours": dur_h, "n_hard_neg": 0, "n_sent": 0, "hard_neg_fired": 0.0, "fa_by_source": {}, "n_pos": 0,
-                "fa_real_speech": 0, "fa_tts_sentences": 0}
-
-    base = str(tmp_path)
-    os.makedirs(os.path.join(base, "out"), exist_ok=True)
-    torch_falso = sys.modules.get("torch")
-    sys.modules["torch"] = _torch_falso()
-    ww.streams = fake_streams
-    ww.build_head = lambda: _Net()
-    ww.curves = lambda net, s: [dict(resultado)]
-    ww.pick = lambda cv: dict(resultado)
-    ww.score_stream = fake_score
-    ww.model_scores_shards = lambda shards, onnx: (np.zeros(5, np.float32), np.arange(5) * DT)
-    ww.shards_sha256 = lambda split: {}
-    ww.path = lambda *a: os.path.join(base, *a)
-    ww._source_report = lambda fa, split: {}
-    try:
-        ww.cmd_eval(False)
-    finally:
-        (ww.streams, ww.build_head, ww.curves, ww.pick, ww.score_stream,
-         ww.model_scores_shards, ww.shards_sha256, ww.path, ww._source_report) = antigos
-        if torch_falso is None:
-            sys.modules.pop("torch", None)
-        else:
-            sys.modules["torch"] = torch_falso
-    rel = json.load(open(os.path.join(base, "out", "report.json"), encoding="utf-8"))
-    assert rel["patience_from_val"] == 3
-    assert usadas == [3], usadas  # o streaming oficial recebeu a paciência da validação
-
-
 def _torch_falso():
     """Um `torch` de mentira: o `cmd_eval` só usa `torch.load` e o `no_grad` do `batch_scores`."""
     import types
@@ -1079,6 +1007,112 @@ def _torch_falso():
     t.load = lambda fn: {}
     t.no_grad = lambda: __import__("contextlib").nullcontext()
     return t
+
+
+class _NetFalsa:
+    def load_state_dict(self, sd):
+        pass
+
+    def eval(self):
+        pass
+
+
+SHARD_S = 20  # shards de 20 s nos testes de avaliação: o stream de 50 s fica em 3 shards
+
+
+def _publica(monkeypatch, base, split, x, events=(), texts=(), sources=()):
+    """Publica um stream pelo `write_stream_shards` de verdade; só o embedding é falso."""
+    os.makedirs(os.path.join(base, "work"), exist_ok=True)
+    monkeypatch.setattr(ww, "ROOT", base)
+    monkeypatch.setattr(ww, "stream_shard_seconds", lambda small: SHARD_S * ww.SR)
+    monkeypatch.setattr(ww, "stream_embeddings_shards", _emb_ok)
+    return ww.write_stream_shards(split, x, list(events), list(texts), list(sources), True)
+
+
+def _publica_v1(base, split, x, events=()):
+    """O cache v1: um arquivo só, `stream_<split>.npz`, sem manifesto."""
+    os.makedirs(os.path.join(base, "work"), exist_ok=True)
+    n = max(1, len(x) // ww.FRAME)
+    np.savez(os.path.join(base, "work", f"stream_{split}.npz"), x=x, offset=0,
+             events=json.dumps(list(events)), texts=json.dumps([]), hours=len(x) / ww.SR / 3600,
+             emb=np.zeros((n, 96), np.float32), times=(np.arange(n) + 1) * ww.FRAME / ww.SR)
+
+
+def _modelos_falsos(monkeypatch, base, scorer, batch=None):
+    """Só os modelos são falsos: o torch, a cabeça, a nota em lote e o `openwakeword.Model`.
+
+    O resto de `cmd_eval` é o de verdade (`streams`, `curves`, `pick`, as passadas por shard,
+    `score_stream` e o relatório). O `scorer` entra no lugar do `Model` e força o caminho
+    sequencial: um processo `spawn` não enxerga nenhum patch.
+    """
+    os.makedirs(os.path.join(base, "out"), exist_ok=True)
+    monkeypatch.setattr(ww, "ROOT", base)
+    monkeypatch.setitem(sys.modules, "torch", _torch_falso())
+    monkeypatch.setattr(ww, "build_head", lambda: _NetFalsa())
+    monkeypatch.setattr(ww, "batch_scores", batch or (
+        lambda net, emb, times: (np.zeros(len(times) - 15, np.float32), times[15:])))
+    real_shards, real_par = ww.model_scores_shards, ww.model_scores_par
+    monkeypatch.setattr(ww, "model_scores_shards",
+                        lambda shards, onnx, **kw: real_shards(shards, onnx, workers=1, scorer=scorer))
+    monkeypatch.setattr(ww, "model_scores_par",
+                        lambda x, onnx, **kw: real_par(x, onnx, workers=1, scorer=scorer))
+
+
+def _relatorio(base):
+    with open(os.path.join(base, "out", "report.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _zeros_scorer(x):
+    return np.zeros(len(x) // ww.FRAME, np.float32)
+
+
+def test_cmd_eval_le_o_cache_v2_publicado(monkeypatch, tmp_path):
+    # `cmd_eval` entrega à passada do Model os registros dos shards (caminho, tamanho,
+    # deslocamento), não a lista de caminhos que `load_stream` devolve.
+    base = str(tmp_path)
+    x = np.zeros(50 * ww.SR, np.int16)
+    for split in ("val", "test"):
+        _publica(monkeypatch, base, split, x)
+    _modelos_falsos(monkeypatch, base, _zeros_scorer)
+    ww.cmd_eval(True)
+    rel = _relatorio(base)
+    assert len(rel["shards_sha256"]["test"]) == 3  # 50 s em shards de 20 s
+    assert np.isclose(rel["test_streaming_official"]["hours"], 50 / 3600)
+    assert rel["test_streaming_official"]["fa_real_speech"] == 0
+
+
+def test_cmd_eval_le_o_cache_v1_de_um_arquivo(monkeypatch, tmp_path):
+    base = str(tmp_path)
+    x = np.zeros(50 * ww.SR, np.int16)
+    for split in ("val", "test"):
+        _publica_v1(base, split, x)
+    _modelos_falsos(monkeypatch, base, _zeros_scorer)
+    ww.cmd_eval(True)
+    rel = _relatorio(base)
+    assert rel["shards_sha256"] == {"val": {}, "test": {}}  # v1 não tem shards numerados
+    assert np.isclose(rel["test_streaming_official"]["hours"], 50 / 3600)
+
+
+def test_avaliacao_usa_a_paciencia_escolhida_na_validacao(monkeypatch, tmp_path):
+    # `cmd_eval` guarda a paciência da validação e a repassa ao placar do streaming oficial.
+    base = str(tmp_path)
+    x = np.zeros(50 * ww.SR, np.int16)
+    for split in ("val", "test"):
+        _publica(monkeypatch, base, split, x)
+    _modelos_falsos(monkeypatch, base, _zeros_scorer)
+    real = ww.score_stream
+    ponto = real(np.zeros(5, np.float32), np.arange(5) * DT, [], 1.0, 0.8, patience=3)
+    usadas = []
+
+    def espiao(sc, times, events, dur_h, thr, tol=1.0, patience=1, sources=None):
+        usadas.append((thr, patience))
+        return real(sc, times, events, dur_h, thr, tol=tol, patience=patience, sources=sources)
+    monkeypatch.setattr(ww, "curves", lambda net, st: [ponto])  # só o placar oficial passa pelo espião
+    monkeypatch.setattr(ww, "score_stream", espiao)
+    ww.cmd_eval(True)
+    assert _relatorio(base)["patience_from_val"] == 3
+    assert usadas == [(0.8, 3)], usadas  # o streaming oficial recebeu a paciência da validação
 
 
 # ---------------------------------------------------------------- placar por fonte

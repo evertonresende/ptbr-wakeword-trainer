@@ -1791,7 +1791,7 @@ def cmd_eval(small):
     p(f"teste: {t['hours']:.2f} h; streaming de verdade (openwakeword.Model, 80 ms)…")
     t0 = time.time()
     if t["shards"]:
-        msc, mtimes = model_scores_shards(t["shards"], onnx_fn)
+        msc, mtimes = model_scores_shards(load_audio_shards(t["shards"]), onnx_fn)
     else:  # cache v1, um arquivo só
         t = load_stream("test", with_x=True)
         msc, mtimes = model_scores_par(t["x"], onnx_fn)
