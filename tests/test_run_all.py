@@ -44,6 +44,8 @@ if [ "$1" = "ww.py" ] && [ "$2" = "train" ]; then
 fi
 if [ "$1" = "ww.py" ] && [ "$2" = "eval" ]; then mkdir -p out; echo novo > out/report.json; fi
 if [ "$1" = "export_tflite.py" ] && [ "$2" = "sample" ]; then mkdir -p out; echo novo > "$3"; fi
+# o teste que quer mexer em work/ depois de certa etapa põe bin/depois_<etapa>
+if [ "$1" = "ww.py" ] && [ -x "bin/depois_$2" ]; then "bin/depois_$2"; fi
 exit 0
 """
 
@@ -832,25 +834,29 @@ def test_wwtestcache_poe_os_arquivos_do_teste_em_work_antes_do_eval(tmp_path):
     relatorio(r0, shards_sha256={"val": {}, "test": {n: "0" * 64 for n in shards_de(teste)}})
     r = rodar(base2, test_cache=r0)
     assert r.returncode != 0 and any("FAILED" in l for l in stages(base2))
-    assert "eval" not in etapas(base2) and "train" in etapas(base2)  # a conferência é a última antes do eval
+    assert "eval" not in etapas(base2) and "data" not in etapas(base2)  # o tar é conferido antes de extrair
 
 
 def test_wwcache_confere_os_shards_do_dev_e_do_fixture_antes_do_eval(tmp_path):
-    for split in ("val", "fixture"):
+    # O fixture só é exigido no smoke, onde o report da origem lista o dev e o fixture.
+    dev, fixture = stream_falso("val"), stream_falso("fixture")
+    for split, small in (("val", False), ("fixture", True)):
         for certo in (True, False):
             base, origem = str(tmp_path / f"run{split}{certo}"), str(tmp_path / f"origem{split}{certo}")
             montar(base)
-            arq = stream_falso(split)
+            arq = dict(dev, **fixture) if small else dict(dev)
             os.makedirs(origem)
             fazer_tar(os.path.join(origem, "work.tar"), dict(arq, **{"stamp.json": b"{}"}))
-            lista_sha = shards_de(arq) if certo else {n: "0" * 64 for n in shards_de(arq)}
-            relatorio(origem, shards_sha256={split: lista_sha})
-            r = rodar(base, cache=origem, dev_only=True)
+            listas = {"val": shards_de(dev), **({"fixture": shards_de(fixture)} if small else {})}
+            if not certo:
+                listas[split] = {n: "0" * 64 for n in listas[split]}
+            relatorio(origem, shards_sha256=listas)
+            r = rodar(base, small=small, cache=origem, dev_only=True)
             if certo:
                 assert r.returncode == 0 and "eval" in etapas(base), (split, r.stderr)
             else:
                 assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), split
-                assert "eval" not in etapas(base), split
+                assert "eval" not in etapas(base) and "data" not in etapas(base), split  # o tar, antes de extrair
 
 
 def test_cache_parcial_com_sha_valido_no_tar_para_antes_do_eval(tmp_path):
@@ -875,7 +881,68 @@ def test_cache_parcial_com_sha_valido_no_tar_para_antes_do_eval(tmp_path):
             relatorio(origem, shards_sha256={split: shards_de(completo)})
             r = rodar(base, dev_only=(flag == "cache"), **{flag: origem})
             assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), (flag, caso)
-            assert "eval" not in etapas(base), (flag, caso)
+            assert "eval" not in etapas(base) and "data" not in etapas(base), (flag, caso)
+
+
+def test_tar_que_nao_traz_o_stream_do_report_para_antes_do_data_mesmo_com_o_work_cheio(tmp_path):
+    # O tar passa na lista de membros e no .sha256 dele; falta um shard que o manifesto cita. O work/ já tem
+    # o stream inteiro (o que o `verify` do fim conferiria e aprovaria): a conferência é a do que o tar traz.
+    for flag, split, tar in (("cache", "val", "work.tar"), ("test_cache", "test", "test.tar")):
+        completo = stream_falso(split, n=3)
+        nomes = json.loads(completo[f"stream_{split}.json"])
+        base, origem = str(tmp_path / f"run-{flag}"), str(tmp_path / f"origem-{flag}")
+        montar(base)
+        escrever_work(base, dict(completo, **{"keep.bin": b"antes"}))
+        os.makedirs(origem)
+        sem_um = {k: v for k, v in completo.items() if k != nomes[2]}
+        fazer_tar(os.path.join(origem, tar), dict(sem_um, **{"stamp.json": b"{}"} if flag == "cache" else {}))
+        relatorio(origem, shards_sha256={split: shards_de(completo)})
+        antes = arvore(os.path.join(base, "work"))
+        r = rodar(base, dev_only=(flag == "cache"), **{flag: origem})
+        assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), flag
+        assert "data" not in etapas(base) and "eval" not in etapas(base), flag
+        assert arvore(os.path.join(base, "work")) == antes, flag
+
+
+def test_wwcache_exige_o_val_no_report_e_trata_o_v1_de_forma_explicita(tmp_path):
+    # O tar não traz stream de val e o report não o lista: o eval montaria e pontuaria outro stream. Parar.
+    # O v1 é o caso explícito: o report lista `val: {}` e o tar traz o arquivo único, sem manifesto.
+    base_arq = {"stamp.json": b"{}", "clips_pos_val.npz": b"c"}
+    casos = {
+        "report sem shards": (base_arq, {}, False),
+        "report só com o fixture": (base_arq, {"fixture": {}}, False),
+        "v1 no report, sem o arquivo no tar": (base_arq, {"val": {}}, False),
+        "v1 no report e no tar": (dict(base_arq, **{"stream_val.npz": b"v1"}), {"val": {}}, True),
+    }
+    for i, (caso, (arq, shards, passa)) in enumerate(casos.items()):
+        base, origem = str(tmp_path / f"run{i}"), str(tmp_path / f"origem{i}")
+        montar(base)
+        os.makedirs(origem)
+        fazer_tar(os.path.join(origem, "work.tar"), arq)
+        relatorio(origem, shards_sha256=shards)
+        r = rodar(base, cache=origem, dev_only=True)
+        if passa:
+            assert r.returncode == 0 and "eval" in etapas(base), (caso, r.stderr)
+        else:
+            assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), caso
+            assert "eval" not in etapas(base) and "data" not in etapas(base), caso
+
+
+def test_o_que_o_data_ou_o_gen_mexem_em_work_ainda_para_antes_do_eval(tmp_path):
+    # O tar já foi conferido antes de extrair; depois dele o data, o drop e o gen podem trocar um shard.
+    dev, teste = stream_falso("val"), stream_falso("test")
+    for flag, tar, arq, shards, alvo in (("cache", "work.tar", dev, {"val": shards_de(dev)}, "stream_val_aaaaaaaaaaaa_1.npz"),
+                                         ("test_cache", "test.tar", teste, {"test": shards_de(teste)}, "stream_test_aaaaaaaaaaaa_0.npz")):
+        for hook in ("depois_data", "depois_gen"):
+            base, origem = str(tmp_path / f"run-{flag}-{hook}"), str(tmp_path / f"origem-{flag}-{hook}")
+            montar(base)
+            os.makedirs(origem)
+            fazer_tar(os.path.join(origem, tar), dict(arq, **{"stamp.json": b"{}"} if flag == "cache" else {}))
+            relatorio(origem, shards_sha256=shards)
+            escrever(os.path.join(base, "bin", hook), f"#!/usr/bin/env bash\necho trocado > work/{alvo}\n")
+            r = rodar(base, dev_only=(flag == "cache"), **{flag: origem})
+            assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), (flag, hook)
+            assert "eval" not in etapas(base) and "data" in etapas(base), (flag, hook)
 
 
 def test_wwhead_nao_treina_copia_a_cabeca_e_confere_o_report(tmp_path):
@@ -912,12 +979,14 @@ def test_wwhead_nao_treina_copia_a_cabeca_e_confere_o_report(tmp_path):
 def test_extracao_que_falha_sozinha_termina_em_failed_antes_do_data(tmp_path):
     # A lista dos membros e o .sha256 passam; só o `tar -xf` falha. Um tar por flag.
     real = shutil.which("tar")
-    for flag, tar, arq in (("cache", "work.tar", {"stamp.json": b"{}", "clips_pos_val.npz": b"c"}),
-                           ("test_cache", "test.tar", {"clips_pos_test.npz": b"t", "stream_test.json": b"[]"})):
+    dev, teste = stream_falso("val"), stream_falso("test")
+    for flag, tar, arq, shards in (("cache", "work.tar", dict(dev, **{"stamp.json": b"{}", "clips_pos_val.npz": b"c"}), {"val": shards_de(dev)}),
+                                   ("test_cache", "test.tar", dict(teste, **{"clips_pos_test.npz": b"t"}), {"test": shards_de(teste)})):
         base, origem = str(tmp_path / f"run-{flag}"), str(tmp_path / f"origem-{flag}")
         montar(base)
         os.makedirs(origem)
         fazer_tar(os.path.join(origem, tar), arq)
+        relatorio(origem, shards_sha256=shards)  # o tar passa também na conferência contra o report
         escrever(os.path.join(base, "bin", "tar"),
                  "#!/usr/bin/env bash\ncase \" $* \" in *\" -xf \"*) echo 'a extração falhou' >&2; exit 2;; esac\n"
                  "exec %s \"$@\"\n" % real)
@@ -928,7 +997,7 @@ def test_extracao_que_falha_sozinha_termina_em_failed_antes_do_data(tmp_path):
         base2 = str(tmp_path / f"run2-{flag}")
         montar(base2)
         rodar(base2, **{flag: origem})
-        assert "data" in etapas(base2), flag  # o `verify` do fim é que a recusaria, sem o report
+        assert "data" in etapas(base2), flag  # o controle alcança o data: só o `tar -xf` do stub falha
 
 
 def test_falha_de_pack_ou_de_unpack_termina_em_failed(tmp_path):

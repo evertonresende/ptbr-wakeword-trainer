@@ -141,7 +141,7 @@ for dist in ("torch", "onnxruntime", "openwakeword", "kokoro", "piper-tts"):
     except Exception:
         print(f"{dist}: none")
 PY
-# Caches (T22). Nada é extraído antes de as duas recusas terem passado: cada tar é conferido (membros, sha256)
+# Caches (T22). Nada é extraído antes de as duas recusas terem passado: cada tar é conferido (membros, conteúdo, sha256)
 # e só então os dois entram em work/, um depois do outro. Um tar bom ao lado de um ruim não deixa nada em work/.
 if [ -n "${WW_TEST_CACHE:-}" ] && { [ "$small" = 1 ] || [ "$dev" = 1 ]; }; then
   die "WW_TEST_CACHE não vale com WW_SMALL nem com WW_DEV_ONLY: o teste oficial não entra aqui"
@@ -150,13 +150,15 @@ cache_sha=none; test_cache_sha=none
 if [ -n "${WW_CACHE:-}" ]; then
   st cache
   # Os membros vêm antes, pelo tipo e pelo nome: tar ilegível, link, caminho que não é plano ou artefato
-  # oficial de teste no work.tar param o run, e nada é extraído.
-  python ww.py cache gate work "$WW_CACHE/work.tar" "${ARGS[@]}" || die "work.tar de WW_CACHE ilegível, com membro que não é arquivo plano ou com artefato oficial de teste"
+  # oficial de teste no work.tar param o run, e nada é extraído. O conteúdo do tar (a lista de shards do dev e
+  # o hash de cada um, em ordem) é conferido contra o report.json da pasta, ainda dentro do tar: o que já
+  # estava em work/ não conta.
+  python ww.py cache gate work "$WW_CACHE/work.tar" "$WW_CACHE" "${ARGS[@]}" || die "work.tar de WW_CACHE ilegível, com membro que não é arquivo plano, com artefato oficial de teste ou com shards que não são os do report.json de WW_CACHE"
   cache_sha=$(tar_sha "$WW_CACHE/work.tar") || die "work.tar de WW_CACHE sem o sha256 certo"
 fi
 if [ -n "${WW_TEST_CACHE:-}" ]; then
   st test_cache
-  python ww.py cache gate test "$WW_TEST_CACHE/test.tar" "${ARGS[@]}" || die "test.tar de WW_TEST_CACHE ilegível, com membro que não é arquivo plano ou com arquivo que não é do teste"
+  python ww.py cache gate test "$WW_TEST_CACHE/test.tar" "$WW_TEST_CACHE" "${ARGS[@]}" || die "test.tar de WW_TEST_CACHE ilegível, com membro que não é arquivo plano, com arquivo que não é do teste ou com shards que não são os do report.json de WW_TEST_CACHE"
   test_cache_sha=$(tar_sha "$WW_TEST_CACHE/test.tar") || die "test.tar de WW_TEST_CACHE sem o sha256 certo"
 fi
 if [ -n "${WW_CACHE:-}" ]; then
@@ -192,7 +194,8 @@ if [ -n "${WW_HEAD:-}" ]; then
 else
   st train; python ww.py train "${ARGS[@]}" > train.log 2>&1
 fi
-# O que cada flag restaurou tem que ser, byte a byte, o que o report da origem diz: antes do eval pontuar.
+# O que cada flag restaurou tem que ser, byte a byte, o que o report da origem diz: antes do eval pontuar. O tar já
+# foi conferido antes de extrair; isto repete a conferência em work/, depois de o data, o drop e o gen mexerem nele.
 if [ -n "${WW_CACHE:-}" ]; then
   python ww.py cache verify dev "$WW_CACHE" "${ARGS[@]}" || die "shard do dev ou do fixture difere do report.json de WW_CACHE"
 fi

@@ -2264,18 +2264,99 @@ def cache_members(kind):
     return sorted(out)
 
 
-def cache_check(kind, tar):
+_CACHE_SPLITS = {"work": ("val", "fixture"), "dev": ("val", "fixture"), "test": ("test",)}  # o tar e a flag
+_MAN_MAX = 1 << 20  # um manifesto tem poucas linhas: maior que isto não é manifesto
+
+
+def _read_report(folder):
+    """O `report.json` da pasta de origem como dict, ou `None` se não existe, não é JSON ou não é um objeto."""
+    try:
+        with open(os.path.join(folder, "report.json"), encoding="utf-8") as f:
+            rep = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return rep if isinstance(rep, dict) else None
+
+
+def _split_problems(kind, split, rep, got, v1, sha_of, small):
+    """O que difere, para um split, entre o que foi restaurado e o que o `report.json` da origem lista.
+
+    `got` são os nomes que o manifesto do split publica, na ordem (`[]` sem manifesto que publique); `v1` diz
+    se o arquivo único do cache v1 (`stream_<split>.npz`) está lá; `sha_of(nome)` é o sha256 do shard restaurado.
+    Um split exigido (o `val`, o `fixture` do smoke, o `test` do `WW_TEST_CACHE`) tem que estar listado no
+    report. O cache v1 não tem hash por shard: o report lista `{}`, e isso só vale no dev, com o arquivo
+    único presente e sem manifesto. Os dois lados (o tar, antes de extrair; o work/, antes do eval) usam
+    esta mesma conferência, e a lista é comparada como lista: a ordem do manifesto é parte dela.
+    """
+    listed = rep.get("shards_sha256")
+    listed = listed if isinstance(listed, dict) else {}
+    required = kind == "test" or split in splits_for("eval", small, DEV_ONLY)
+    if split not in listed:
+        if required:
+            return [f"o report não lista {split}"]
+        return [f"{split}: há stream e o report não o lista"] if got or v1 else []
+    want = listed[split]
+    if not isinstance(want, dict):
+        return [f"{split}: a lista de shards do report não é um objeto"]
+    if not want:
+        if kind == "test":  # um R0 sem shards de teste listados não prova nada
+            return [f"o report não lista os shards de {split}"]
+        if got:
+            return [f"{split}: o manifesto publica {got}, o report lista []"]
+        if required and not v1:
+            return [f"{split}: o report lista só o cache v1 (sem hash) e stream_{split}.npz não está aqui"]
+        return []
+    if got != list(want):
+        return [f"{split}: o manifesto publica {got}, o report lista {list(want)}"]
+    return [f"{n}: sha256 diferente do que o report lista" for n in got if want[n] != sha_of(n)]
+
+
+def _tar_published(t, reg, split):
+    """Os nomes que o manifesto do split, dentro do tar, publica; `[]` quando ele não publica (regra de `_published_names`)."""
+    man = reg.get(f"stream_{split}.json")
+    if man is None or man.size > _MAN_MAX:
+        return []
+    try:
+        names = json.load(t.extractfile(man))
+    except (OSError, ValueError):
+        return []
+    return names if manifest_names_ok(split, names) and all(n in reg for n in names) else []
+
+
+def _tar_sha256(t, member):
+    import hashlib
+    h = hashlib.sha256()
+    f = t.extractfile(member)
+    for chunk in iter(lambda: f.read(1 << 20), b""):
+        h.update(chunk)
+    return h.hexdigest()
+
+
+def cache_check(kind, tar, folder=None, small=False):
     """Os motivos para não extrair o tar de `kind`: ilegível, membro que não é arquivo regular de nome plano,
-    ou nome que não é do tar (`cache_gate`). Lê só o cabeçalho de cada membro, antes de extrair qualquer um."""
+    nome que não é do tar (`cache_gate`) e, com a `folder` de origem, conteúdo que não é o do `report.json` dela.
+
+    Lê só os cabeçalhos e, para a lista e os hashes, os bytes dos shards dentro do tar: nada é extraído, e o
+    que se confere é o que vai entrar em work/, não o que já estava lá."""
     try:
         with tarfile.open(tar) as t:
             infos = t.getmembers()
+            bad = [f"{m.name}: não é arquivo regular" for m in infos if not m.isreg()]
+            bad += [f"{m.name}: o nome não é plano" for m in infos
+                    if m.isreg() and (m.name in ("", ".", "..") or m.name != os.path.basename(m.name))]
+            bad += cache_gate(kind, [m.name for m in infos])
+            if bad or folder is None:
+                return bad
+            rep = _read_report(folder)
+            if rep is None:
+                return [f"sem report.json legível em {folder}"]
+            reg = {m.name: m for m in infos}
+            return [p for split in _CACHE_SPLITS[kind]
+                    for p in _split_problems(kind, split, rep, _tar_published(t, reg, split),
+                                             f"stream_{split}.npz" in reg,
+                                             lambda n: _tar_sha256(t, reg[n]), small)]
     except (OSError, tarfile.TarError) as e:
         return [f"{os.path.basename(tar)} ilegível: {e}"]
-    bad = [f"{m.name}: não é arquivo regular" for m in infos if not m.isreg()]
-    bad += [f"{m.name}: o nome não é plano" for m in infos
-            if m.isreg() and (m.name in ("", ".", "..") or m.name != os.path.basename(m.name))]
-    return bad + cache_gate(kind, [m.name for m in infos])
 
 
 def cache_gate(kind, members):
@@ -2283,19 +2364,16 @@ def cache_gate(kind, members):
     return [n for n in members if is_test_artifact(n) == (kind == "work")]
 
 
-def cache_verify(kind, folder):
-    """Confere o que a flag restaurou contra o `report.json` da pasta de origem; devolve as diferenças.
+def cache_verify(kind, folder, small=False):
+    """Confere o que a flag restaurou, já em work/ e out/, contra o `report.json` da pasta de origem; devolve as diferenças.
 
     `dev` (WW_CACHE): os shards do dev e do fixture; `test` (WW_TEST_CACHE): os do teste; `head`
     (WW_HEAD): a `head.pt` e o ONNX de out/. Sem `report.json` legível, não há como conferir. Cada split
-    confere a lista inteira que o report publicou: os nomes que o manifesto de work/ cita, na ordem, e o
-    sha256 de cada shard. O teste exige a lista no report; no dev, um split que o report não lista só
-    pode estar ausente de work/.
+    confere a lista inteira que o report publicou (`_split_problems`). Roda depois de `data`, `drop` e `gen`,
+    que podem ter mexido em work/; o que entra em work/ já foi conferido no tar (`cache_check`).
     """
-    try:
-        with open(os.path.join(folder, "report.json"), encoding="utf-8") as f:
-            rep = json.load(f)
-    except (OSError, ValueError):
+    rep = _read_report(folder)
+    if rep is None:
         return [f"sem report.json legível em {folder}"]
     probs = []
     if kind == "head":
@@ -2306,28 +2384,19 @@ def cache_verify(kind, folder):
             except OSError as e:
                 probs.append(f"{os.path.basename(fn)}: {e.strerror}")
         return probs
-    for split in ("val", "fixture") if kind == "dev" else ("test",):
-        want = (rep.get("shards_sha256") or {}).get(split) or {}
-        if kind == "test" and not want:  # um R0 sem shards de teste listados não prova nada
-            probs.append(f"o report não lista os shards de {split}")
-            continue
+    for split in _CACHE_SPLITS[kind]:
         try:
             got = [os.path.basename(fn) for fn in stream_shard_files(split)]
         except (OSError, ValueError):
             got = []
-        # o conjunto inteiro: manifesto ausente, shard ausente ou lista truncada deixam shards
-        # com o hash certo, e ainda assim isso não é o stream do report
-        if got != list(want):
-            probs.append(f"{split}: o manifesto publica {got}, o report lista {list(want)}")
-            continue
-        for n in got:
-            if want[n] != sha256_file(path("work", n)):
-                probs.append(f"{n}: sha256 diferente do que o report lista")
+        probs += _split_problems(kind, split, rep, got, os.path.exists(path("work", f"stream_{split}.npz")),
+                                 lambda n: sha256_file(path("work", n)), small)
     return probs
 
 
-def cmd_cache(sub, rest):
-    """`ww.py cache members <work|test>`, `name`, `gate <work|test> <tar>` e `verify <dev|test|head> <pasta>`.
+def cmd_cache(sub, rest, small=False):
+    """`ww.py cache members <work|test>`, `name`, `gate <work|test> <tar> [<pasta de origem>]` e
+    `verify <dev|test|head> <pasta>`.
 
     Quem restaura e empacota (run_all.sh) usa o tar e o sha256sum; estas decisões leem JSON.
     Sai com 1 quando há o que apontar.
@@ -2341,9 +2410,9 @@ def cmd_cache(sub, rest):
         print(NAME)
         return 0
     if sub == "gate":
-        bad = cache_check(rest[0], rest[1])
+        bad = cache_check(rest[0], rest[1], rest[2] if len(rest) > 2 else None, small)
     elif sub == "verify":
-        bad = cache_verify(rest[0], rest[1])
+        bad = cache_verify(rest[0], rest[1], small)
     else:
         sys.exit(f"cache: subcomando desconhecido: {sub}")
     for b in bad:
@@ -2392,7 +2461,7 @@ def main(argv=None):
         cmd_real(a.arg)
         return
     if a.cmd == "cache":  # decisões de quem empacota e restaura work/; roda antes de existir o stamp
-        sys.exit(cmd_cache(a.arg, a.rest))
+        sys.exit(cmd_cache(a.arg, a.rest, a.small))
     # work/ e out/ guardam o que já foi feito e as etapas pulam o que existe: outra palavra (ou --small)
     # por cima treinaria com as falas velhas sem avisar.
     check_stamp(WORD, a.small)

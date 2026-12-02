@@ -622,6 +622,116 @@ def test_membro_de_dispositivo_ou_fifo_e_recusado_nos_dois_tars(tmp_path):
             assert [nome in p and "arquivo regular" in p for p in ww.cache_check(kind, tar)] == [True], (kind, tipo)
 
 
+# ---------------------------------------------------------------- o que o tar traz contra o report.json da origem
+def _sha(dados):
+    return hashlib.sha256(dados).hexdigest()
+
+
+def _stream_em_bytes(split, n=3, geracao="aaaaaaaaaaaa"):
+    """Os arquivos de um stream publicado (manifesto e `n` shards, com bytes quaisquer) e a lista de nomes."""
+    nomes = [f"stream_{split}_{geracao}_{i}.npz" for i in range(n)]
+    arq = {nome: nome.encode() for nome in nomes}
+    arq[f"stream_{split}.json"] = json.dumps(nomes).encode()
+    return arq, nomes
+
+
+def _grava_tar(tar, arq):
+    _tar_de(tar, [(n, "arq", d) for n, d in arq.items()])
+
+
+def test_gate_confere_a_lista_e_os_hashes_do_que_o_tar_traz(tmp_path):
+    # Cada defeito deixa o tar legível, com nomes planos e do tipo certo; só o conteúdo não é o do report.
+    for kind, split in (("work", "val"), ("test", "test")):
+        arq, nomes = _stream_em_bytes(split)
+        arq = dict(arq, **({"stamp.json": b"x"} if kind == "work" else {}))
+        man = f"stream_{split}.json"
+        origem = str(tmp_path / f"origem-{kind}")
+        _relatorio_de(origem, shards_sha256={split: {n: _sha(arq[n]) for n in nomes}})
+        tar = str(tmp_path / f"{kind}.tar")
+        _grava_tar(tar, arq)
+        assert ww.cache_check(kind, tar, origem) == [], kind  # o controle
+        sem = lambda *fora: {k: v for k, v in arq.items() if k not in fora}  # noqa: E731
+        casos = {
+            "shard ausente": sem(nomes[2]),
+            "manifesto ausente": sem(man),
+            "lista truncada": dict(sem(nomes[2]), **{man: json.dumps(nomes[:2]).encode()}),
+            "ordem trocada": dict(arq, **{man: json.dumps(nomes[::-1]).encode()}),
+            "shard com outros bytes": dict(arq, **{nomes[1]: b"outro"}),
+            "manifesto que cita um shard que o tar não traz": dict(arq, **{man: json.dumps(nomes + [f"stream_{split}_aaaaaaaaaaaa_9.npz"]).encode()}),
+            "manifesto ilegível": dict(arq, **{man: b"{"}),
+        }
+        for caso, a in casos.items():
+            _grava_tar(tar, a)
+            assert ww.cache_check(kind, tar, origem), (kind, caso)
+    os.remove(os.path.join(origem, "report.json"))  # sem report não há como conferir
+    _grava_tar(tar, arq)
+    assert ww.cache_check("test", tar, origem)
+    with open(os.path.join(origem, "report.json"), "w", encoding="utf-8") as f:
+        f.write("[]")  # um JSON que não é um objeto
+    assert ww.cache_check("test", tar, origem)
+
+
+def test_gate_exige_a_lista_do_split_no_report_e_trata_o_v1_de_forma_explicita(tmp_path):
+    arq, nomes = _stream_em_bytes("val")
+    com_val = {n: _sha(arq[n]) for n in nomes}
+    tar, origem = str(tmp_path / "work.tar"), str(tmp_path / "origem")
+    _grava_tar(tar, dict(arq, **{"stamp.json": b"x"}))
+    sem_stream = {"stamp.json": b"x", "clips_pos_val.npz": b"c"}
+    v1 = dict(sem_stream, **{"stream_val.npz": b"v1"})
+
+    def gate(shards, conteudo, kind="work", small=False):
+        _relatorio_de(origem, shards_sha256=shards)
+        _grava_tar(tar, conteudo)
+        return ww.cache_check(kind, tar, origem, small)
+
+    assert gate({"val": com_val}, dict(arq)) == []
+    # O report sem a lista de `val` não prova nada sobre o stream que o eval pontuaria: recusa, com ou sem stream.
+    assert gate({}, sem_stream) and gate({}, arq) and gate({"fixture": {}}, sem_stream)
+    # O v1 (o report lista `{}`): só com o arquivo único e sem manifesto.
+    assert gate({"val": {}}, v1) == []
+    assert gate({"val": {}}, sem_stream)  # o arquivo único não está no tar
+    assert gate({"val": {}}, dict(arq, **{"stream_val.npz": b"v1"}))  # um manifesto publica o que o report não lista
+    assert gate({"test": {}}, {"stream_test.npz": b"v1"}, kind="test")  # o teste não tem v1: não há hash a conferir
+    # No smoke o fixture também é exigido; fora dele, um split listado confere e um não listado só pode faltar.
+    fx, fx_nomes = _stream_em_bytes("fixture")
+    ambos = dict(arq, **fx)
+    lista = {"val": com_val, "fixture": {n: _sha(fx[n]) for n in fx_nomes}}
+    assert gate(lista, ambos, small=True) == [] and gate(lista, ambos) == []
+    assert gate({"val": com_val}, ambos, small=True)  # o smoke sem o fixture no report
+    assert gate({"val": com_val}, ambos)  # o tar traz um fixture que o report não lista
+    assert gate(lista, dict(arq))  # o report lista o fixture, e o tar não o traz
+
+
+def test_o_tar_e_conferido_pelo_que_traz_e_nao_pelo_que_ja_estava_em_work(monkeypatch, tmp_path):
+    # work/ já tem o stream inteiro (e o `verify` sobre ele passa); o tar restaurado não tem um shard.
+    base = str(tmp_path / "run")
+    _work_de_um_run_completo(monkeypatch, base)
+    completo = _shards_do_work(base, "test")
+    origem = str(tmp_path / "r0")
+    _relatorio_de(origem, shards_sha256={"test": completo})
+    assert ww.cache_verify("test", origem) == []
+    lido = {n: open(os.path.join(base, "work", n), "rb").read() for n in list(completo) + ["stream_test.json"]}
+    tar = str(tmp_path / "test.tar")
+    _grava_tar(tar, lido)
+    assert ww.cache_check("test", tar, origem) == []
+    _grava_tar(tar, {n: d for n, d in lido.items() if n != sorted(completo)[2]})
+    assert ww.cache_check("test", tar, origem)
+
+
+def test_subcomando_gate_com_a_pasta_de_origem_sai_com_1_quando_o_conteudo_difere(tmp_path):
+    arq, nomes = _stream_em_bytes("val")
+    tar, origem = str(tmp_path / "work.tar"), str(tmp_path / "origem")
+    _grava_tar(tar, arq)
+    for lista, saida in (({n: _sha(arq[n]) for n in nomes}, 0), ({n: "0" * 64 for n in nomes}, 1)):
+        _relatorio_de(origem, shards_sha256={"val": lista})
+        with pytest.raises(SystemExit) as e:
+            ww.main(["cache", "gate", "work", tar, origem])
+        assert e.value.code == saida, lista
+    with pytest.raises(SystemExit) as e:  # sem a pasta, só os membros: como antes
+        ww.main(["cache", "gate", "work", tar])
+    assert e.value.code == 0
+
+
 # ---------------------------------------------------------------- hashes contra o report.json da origem
 def _relatorio_de(pasta, **chaves):
     os.makedirs(pasta, exist_ok=True)
