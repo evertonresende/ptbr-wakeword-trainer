@@ -79,11 +79,17 @@ if [ -n "${WW_SAVE:-}" ] || [ -n "${WW_HEAD:-}" ]; then
 fi
 if [ -n "${WW_SAVE:-}" ]; then
   # O destino também recomeça: o que ele guardava da execução anterior (um test.tar e o .sha256 dele, um
-  # check.wav, um report.json) não pode ficar ao lado do que este run publica. Só os nomes que o script escreve.
-  for f in stage.txt run_info.txt work.tar work.tar.sha256 test.tar test.tar.sha256 report.json val_pick.json head.pt check.wav; do
+  # check.wav, um report.json) não pode ficar ao lado do que este run publica. Só os nomes que o script
+  # escreve, um por um (o ONNX da palavra e os gen<i>.log, de quantas partes tenha tido a execução anterior):
+  # um `*.log`, `*.onnx` ou `*.tmp` do usuário na mesma pasta não é do script e fica como está.
+  for f in stage.txt run_info.txt work.tar work.tar.sha256 work.tar.tmp test.tar test.tar.sha256 test.tar.tmp \
+           report.json val_pick.json head.pt check.wav setup.log data.log drop.log feats.log train.log eval.log \
+           sample.log ${onnx:+"$onnx.onnx"}; do
     rm -f "$WW_SAVE/$f" 2>/dev/null || true
   done
-  rm -f "$WW_SAVE"/*.log "$WW_SAVE"/*.onnx "$WW_SAVE"/*.tmp 2>/dev/null || true
+  for f in "$WW_SAVE"/gen*.log; do
+    if [[ ${f##*/} =~ ^gen[0-9]+\.log$ ]]; then rm -f "$f" 2>/dev/null || true; fi
+  done
 fi
 SMALL=()
 if [ "${WW_SMALL:-}" = "1" ]; then SMALL=(--small); fi

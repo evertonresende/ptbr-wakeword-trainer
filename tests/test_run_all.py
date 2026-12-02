@@ -339,6 +339,9 @@ def test_setup_falha_nao_copia_run_info_antigo(tmp_path):
     r = rodar(base, save=destino)
     assert r.returncode != 0
     assert any("FAILED" in linha for linha in stages(base))
+    # O log da etapa que falhou sai, e é o deste run.
+    with open(os.path.join(destino, "setup.log"), encoding="utf-8") as f:
+        assert "setup falhou de propósito" in f.read()
     # O run_info.txt da execução anterior não pode vazar para o WW_SAVE.
     for nome in os.listdir(destino):
         caminho = os.path.join(destino, nome)
@@ -380,6 +383,12 @@ def test_ww_save_copia_apos_falha(tmp_path):
         assert "FAILED" in f.read()
 
 
+# O que o usuário guarda na pasta do WW_SAVE, com nomes que um glob confundiria com os do script
+# (`*.log`, `*.onnx`, `*.tmp`, `gen*.log`): nada disso é do script, e o run nunca os toca.
+DO_USUARIO = {"notas.txt": b"meu", "manual.tmp": b"meu manual", "analise.log": b"meu log", "modelo.onnx": b"meu modelo",
+              "gen_notas.log": b"meu gen", "genes.log": b"meus genes"}
+
+
 def antigos(base, destino):
     """O que a execução anterior deixou: em out/ e nos logs do diretório de trabalho (envelhecidos), e no destino."""
     os.makedirs(os.path.join(base, "out"), exist_ok=True)
@@ -390,18 +399,24 @@ def antigos(base, destino):
     envelhecer(*velhos)
     escrever(os.path.join(base, "stage.txt"), "00:00:00 ALLDONE OLD\n")
     os.makedirs(destino, exist_ok=True)
+    # os nomes do script, incluindo o gen de execução com mais partes e os temporários do pack
     for n in ("report.json", "val_pick.json", "head.pt", "jabuti.onnx", "check.wav", "test.tar", "test.tar.sha256",
-              "work.tar", "work.tar.sha256", "train.log", "sample.log", "stage.txt", "run_info.txt"):
+              "work.tar", "work.tar.sha256", "work.tar.tmp", "test.tar.tmp", "setup.log", "data.log", "drop.log",
+              "gen0.log", "gen7.log", "feats.log", "train.log", "eval.log", "sample.log", "stage.txt", "run_info.txt"):
         escrever(os.path.join(destino, n), "OLD " + n)
-    escrever(os.path.join(destino, "notas.txt"), "meu")
+    for n, dados in DO_USUARIO.items():
+        with open(os.path.join(destino, n), "wb") as f:
+            f.write(dados)
 
 
 def so_o_novo(destino):
-    """Nada no destino é de antes, e o arquivo alheio ficou onde estava."""
+    """Nada no destino é de antes, e cada arquivo do usuário está lá com os mesmos bytes."""
+    for n, dados in DO_USUARIO.items():
+        assert os.path.exists(os.path.join(destino, n)), n
+        with open(os.path.join(destino, n), "rb") as f:
+            assert f.read() == dados, n
     for n in lista(destino):
-        if n == "notas.txt":
-            assert open(os.path.join(destino, n)).read() == "meu"
-        else:
+        if n not in DO_USUARIO:
             assert b"OLD" not in open(os.path.join(destino, n), "rb").read(), n
 
 
@@ -518,6 +533,20 @@ def test_recusa_antes_do_data_nao_publica_saida_de_execucao_anterior(tmp_path):
                   "work.tar", "work.tar.sha256", "train.log", "sample.log"):
             assert n not in nomes, (caso, n)
         assert "stage.txt" in nomes and "notas.txt" in nomes, caso
+
+
+def test_o_destino_so_perde_os_nomes_que_o_script_publica_e_a_palavra_nao_vira_caminho(tmp_path):
+    # O nome do ONNX vem do JSON da palavra: um nome com `/` não pode apontar para fora do destino.
+    base, destino = str(tmp_path / "run"), str(tmp_path / "save")
+    montar(base)
+    with open(os.path.join(base, "words", "estranha.json"), "w", encoding="utf-8") as f:
+        json.dump({"name": "../fora", "positives": ["x"], "hard_negatives": ["y"]}, f)
+    os.makedirs(destino)
+    escrever(str(tmp_path / "fora.onnx"), "de fora")
+    escrever(os.path.join(destino, "modelo.onnx"), "meu modelo")
+    rodar(base, save=destino, word="words/estranha.json")  # o ww.py de verdade recusa o nome; o script, antes, não o usa
+    assert open(str(tmp_path / "fora.onnx")).read() == "de fora"
+    assert open(os.path.join(destino, "modelo.onnx")).read() == "meu modelo"
 
 
 # ---------------------------------------------------------------- caches, dev-only, fixture, cabeça (T22)
