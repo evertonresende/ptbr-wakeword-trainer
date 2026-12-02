@@ -179,9 +179,12 @@ def build_sample(x, events):
     return np.concatenate(out).astype(np.int16), used, [(i / sr, j / sr) for i, j in warm + body]
 
 
-def sample(dst, src=None):
-    """Shard 0 do stream de teste (vozes de teste, nunca treinadas) → um wav para o `check`."""
-    d = np.load(src or ww.stream_shard_path("test", 0))
+def sample(dst, src=None, small=False):
+    """Shard 0 do stream de teste (vozes de teste, nunca treinadas) → um wav para o `check`.
+
+    No smoke (`small`) o teste não existe: o shard 0 é o do fixture, que as vozes do dev formam.
+    """
+    d = np.load(src or ww.stream_shard_path("fixture" if small else "test", 0))
     dur = len(d["x"]) / ww.SR
     # O shard 0 pode ser só uma parte do stream: os eventos dele é que valem para este áudio.
     events = [e for e in json.loads(str(d["events"])) if e[1] < dur]
@@ -327,6 +330,7 @@ if __name__ == "__main__":
     ap.add_argument("cmd", choices=["mel", "head", "sample", "check"])
     ap.add_argument("audio", nargs="?")
     ap.add_argument("--reference")
+    ap.add_argument("--small", action="store_true", help="sample: o shard 0 do fixture, no lugar do teste")
     a = ap.parse_args()
     if a.cmd == "mel":
         for f in ("melspectrogram.tflite", "embedding_model.tflite"):
@@ -337,6 +341,6 @@ if __name__ == "__main__":
     elif a.cmd == "sample":
         if not a.audio:
             ap.error("sample precisa do wav de saída (ex.: out/check.wav)")
-        sample(a.audio)
+        sample(a.audio, small=a.small)
     else:
         check(a.audio, a.reference)

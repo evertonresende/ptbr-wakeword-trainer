@@ -76,6 +76,7 @@ KOKORO = {
 COUNTS = {"train": (5000, 5000, 3000), "val": (400, 400, 200), "test": (600, 600, 300)}
 MLS_TRAIN_FILES = 9000  # ~37 h de MLS pt no treino
 PART = None  # gen --part i/n (vários processos no mesmo GPU)
+DEV_ONLY = False  # --dev-only: sem caminho de teste (T22)
 # cada processo do ONNX segura ~1,2 GB (arena): mais processos pedem mais memória
 WORKERS = min(os.cpu_count(), 6)
 
@@ -850,6 +851,19 @@ def speakers(split):
     return [("piper", v) for v, s in PIPER.items() if s == split] + [("kokoro", v) for v in KOKORO[split]]
 
 
+def splits_for(stage, small, dev_only):
+    """Os splits que o `gen` e o `eval` usam. O teste oficial só existe na execução completa.
+
+    No smoke o fixture toma o lugar do teste no `eval`; só com `--dev-only`, o `eval` fica
+    com o dev apenas. Nem o smoke nem o `--dev-only` fazem clipe de teste no `gen`.
+    """
+    if stage == "gen":
+        return [s for s in COUNTS if s != "test" or not (small or dev_only)]
+    if small:
+        return ["val", "fixture"]
+    return ["val"] if dev_only else ["val", "test"]
+
+
 def shares(n, k):
     """n falas divididas por k falantes: os primeiros n % k ganham uma a mais."""
     base, extra = divmod(n, k)
@@ -954,6 +968,8 @@ def cmd_gen(small):
     os.makedirs(path("work"), exist_ok=True)
     kinds = ("pos", "neg", "sent")
     for split, (npos, nneg, nsent) in COUNTS.items():
+        if split not in splits_for("gen", small, DEV_ONLY):
+            continue
         if small:
             npos, nneg, nsent = max(npos // 10, 40), max(nneg // 10, 40), max(nsent // 10, 20)
         for kind, texts, n in zip(kinds, (POS_TEXTS, HARD_NEG_TEXTS, sentences(split)), (npos, nneg, nsent)):
@@ -1192,10 +1208,11 @@ def build_stream_ex(split, small, rng):
     musan) e as falas TTS, para o placar por fonte. O texto de cada fala viaja junto porque a voz
     sozinha não identifica o clipe (dois clipes da mesma voz podem trocar de posição).
     """
-    files = list(rng.permutation(speech_files(split, small)))
+    base = "val" if split == "fixture" else split  # o fixture do smoke usa as fontes e as falas do dev
+    files = list(rng.permutation(speech_files(base, small)))
     items = []
     for kind in ("pos", "neg", "sent"):
-        fn = path("work", f"clips_{kind}_{split}.npz")
+        fn = path("work", f"clips_{kind}_{base}.npz")
         clips, who = load_clips(fn)
         said = load_texts(fn)
         if kind in ("pos", "neg"):
@@ -1791,7 +1808,7 @@ def streams(small, splits=("val", "test"), with_x=False):
     for split in splits:
         if not stream_shard_files(split) and not os.path.exists(path("work", f"stream_{split}.npz")):
             x, events, texts, sources = build_stream_ex(split, small,
-                                                        np.random.default_rng({"val": 11, "test": 13}[split]))
+                                                        np.random.default_rng({"val": 11, "test": 13, "fixture": 17}[split]))
             write_stream_shards(split, x, events, texts, sources, small)
             p(f"stream {split}: {len(x) / SR / 3600:.2f} h, {len(events)} falas")
             del x
@@ -1899,40 +1916,56 @@ def recall_at_fa(curve):
     return out
 
 
+def _streaming_oficial(final, st, onnx_fn, thr, pat):
+    """A passada do `openwakeword.Model` (80 ms) e o placar oficial do split final (teste ou fixture)."""
+    t = st[final]
+    p(f"{final}: {t['hours']:.2f} h; streaming de verdade (openwakeword.Model, 80 ms)…")
+    t0 = time.time()
+    if t["shards"]:
+        msc, mtimes = model_scores_shards(load_audio_shards(t["shards"]), onnx_fn)
+    else:  # cache v1, um arquivo só
+        t = load_stream(final, with_x=True)
+        msc, mtimes = model_scores_par(t["x"], onnx_fn)
+    official = score_stream(msc, mtimes, t["events"], t["hours"], thr, patience=pat, sources=t.get("sources"))
+    p(f"streaming: {time.time() - t0:.0f}s")
+    return official
+
+
 def cmd_eval(small):
     import torch
     onnx_fn = path("out", f"{NAME}.onnx")
-    st = streams(small)
+    names = splits_for("eval", small, DEV_ONLY)
+    final = names[-1] if len(names) > 1 else None  # o teste, o fixture (smoke) ou nada (dev-only)
+    st = streams(small, tuple(names))
     net = build_head()
     net.load_state_dict(torch.load(path("out", "head.pt")))
     net.eval()
     val = curves(net, st["val"])
     best = pick(val)  # limiar + paciência escolhidos SÓ na validação
     thr, pat = (best["thr"], best["patience"]) if best else (0.99, max(PATIENCES))
-    test = curves(net, st["test"])
-    t = st["test"]
-    p(f"teste: {t['hours']:.2f} h; streaming de verdade (openwakeword.Model, 80 ms)…")
-    t0 = time.time()
-    if t["shards"]:
-        msc, mtimes = model_scores_shards(load_audio_shards(t["shards"]), onnx_fn)
-    else:  # cache v1, um arquivo só
-        t = load_stream("test", with_x=True)
-        msc, mtimes = model_scores_par(t["x"], onnx_fn)
-    official = score_stream(msc, mtimes, t["events"], t["hours"], thr, patience=pat, sources=t.get("sources"))
-    p(f"streaming: {time.time() - t0:.0f}s")
     v0 = best or next((r for r in val if r["thr"] == 0.99 and r["patience"] == max(PATIENCES)), val[0])
     report = {"threshold_from_val": thr, "patience_from_val": pat, "val_at_pick": best,
-              "recall_at_fa": {"val": recall_at_fa(val), "test": recall_at_fa(test)},
-              "test_streaming_official": official, "val_curves": val, "test_curves_batch": test,
+              "recall_at_fa": {"val": recall_at_fa(val)}, "val_curves": val,
               "shards_sha256": {s: shards_sha256(s) for s in st},
-              "splits": {"val": _source_report(v0["fa_by_source"], "val"),
-                         "test": _source_report(official["fa_by_source"], "test")}}
+              "splits": {"val": _source_report(v0["fa_by_source"], "val")}}
+    tabelas = [("validação", val)]
+    if final:
+        test = curves(net, st[final])
+        official = _streaming_oficial(final, st, onnx_fn, thr, pat)
+        report[f"{final}_streaming_official"] = official
+        report[f"{final}_curves_batch"] = test
+        report["recall_at_fa"][final] = recall_at_fa(test)
+        # o fixture usa as fontes do dev: a contagem de falantes vem do split do dev
+        report["splits"][final] = _source_report(official["fa_by_source"], "val" if final == "fixture" else final)
+        tabelas.append((f"{final} (lote)", test))
     json.dump(report, open(path("out", "report.json"), "w"), indent=1)
-    for name, cv in (("validação", val), ("teste (lote)", test)):
+    for name, cv in tabelas:
         print(f"\n{name}: paciência limiar  recall  FA/h  parecidas")
         for r in cv:
             if r["thr"] in (0.5, 0.7, 0.8, 0.9, 0.95, 0.97, 0.99, 0.995):
                 print(f"  {r['patience']}  {r['thr']:.3f}   {r['recall'] * 100:5.1f}%  {r['fa_per_h']:6.2f}  {r['hard_neg_fired'] * 100:5.1f}%")
+    if not final:
+        return
     o = official
     print(f"\nOFICIAL (streaming, limiar {thr} + paciência {pat} escolhidos na validação): recall {o['recall'] * 100:.1f}% "
           f"({o['n_pos']} falas) · {o['fa_per_h']:.2f} FA/h em {o['hours']:.2f} h "
@@ -1978,19 +2011,23 @@ def check_stamp(word, small, stamp=None):
     os.replace(tmp, stamp)
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    global PART, DEV_ONLY
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["data", "gen", "feats", "train", "eval", "all", "real"])
     ap.add_argument("arg", nargs="?")
     ap.add_argument("--small", action="store_true")
+    ap.add_argument("--dev-only", action="store_true",
+                    help="sem caminho de teste: o gen não faz clipe de teste e o eval não monta nem lê stream de teste")
     ap.add_argument("--part", help="i/n: este processo do gen faz só os falantes i, i+n, i+2n… (grava clips_*.p<i>of<n>.npz)")
     ap.add_argument("--only", help="feats: só estas partes (ex.: speech,noise)")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
     if a.part:
         PART = tuple(int(v) for v in a.part.split("/"))
+    DEV_ONLY = a.dev_only
     if a.cmd == "real":
         cmd_real(a.arg)
-        sys.exit(0)
+        return
     # work/ e out/ guardam o que já foi feito e as etapas pulam o que existe: outra palavra (ou --small)
     # por cima treinaria com as falas velhas sem avisar.
     check_stamp(WORD, a.small)
@@ -2000,3 +2037,7 @@ if __name__ == "__main__":
             cmd_feats(a.small, a.only.split(",") if a.only else None)
             continue
         {"data": cmd_data, "gen": cmd_gen, "train": cmd_train, "eval": cmd_eval}[c](a.small)
+
+
+if __name__ == "__main__":
+    main()

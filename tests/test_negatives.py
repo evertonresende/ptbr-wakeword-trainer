@@ -1864,7 +1864,7 @@ def test_cmd_eval_le_o_cache_v2_publicado(monkeypatch, tmp_path):
     for split in ("val", "test"):
         _publica(monkeypatch, base, split, x)
     _modelos_falsos(monkeypatch, base, _zeros_scorer)
-    ww.cmd_eval(True)
+    ww.cmd_eval(False)
     rel = _relatorio(base)
     assert len(rel["shards_sha256"]["test"]) == 3  # 50 s em shards de 20 s
     assert np.isclose(rel["test_streaming_official"]["hours"], 50 / 3600)
@@ -1877,7 +1877,7 @@ def test_cmd_eval_le_o_cache_v1_de_um_arquivo(monkeypatch, tmp_path):
     for split in ("val", "test"):
         _publica_v1(base, split, x)
     _modelos_falsos(monkeypatch, base, _zeros_scorer)
-    ww.cmd_eval(True)
+    ww.cmd_eval(False)
     rel = _relatorio(base)
     assert rel["shards_sha256"] == {"val": {}, "test": {}}  # v1 não tem shards numerados
     assert np.isclose(rel["test_streaming_official"]["hours"], 50 / 3600)
@@ -1899,7 +1899,7 @@ def test_avaliacao_usa_a_paciencia_escolhida_na_validacao(monkeypatch, tmp_path)
         return real(sc, times, events, dur_h, thr, tol=tol, patience=patience, sources=sources)
     monkeypatch.setattr(ww, "curves", lambda net, st: [ponto])  # só o placar oficial passa pelo espião
     monkeypatch.setattr(ww, "score_stream", espiao)
-    ww.cmd_eval(True)
+    ww.cmd_eval(False)
     assert _relatorio(base)["patience_from_val"] == 3
     assert usadas == [(0.8, 3)], usadas  # o streaming oficial recebeu a paciência da validação
 
@@ -1925,7 +1925,7 @@ def test_cmd_eval_cruza_a_fronteira_do_shard_com_a_paciencia_da_validacao(monkey
     _publica_validacao_com_a_palavra(monkeypatch, base)
     _publica(monkeypatch, base, "test", _teste_com_marcadores(249, 250))
     _modelos_falsos(monkeypatch, base, _scorer_marcador, batch=_batch_com(PAR + ISOLADOS))
-    ww.cmd_eval(True)
+    ww.cmd_eval(False)
     rel = _relatorio(base)
     assert rel["patience_from_val"] == 2 and rel["val_at_pick"]["recall"] == 1.0
     oficial = rel["test_streaming_official"]
@@ -1940,7 +1940,7 @@ def test_cmd_eval_o_refratario_cruza_a_fronteira_do_shard(monkeypatch, tmp_path)
     _publica(monkeypatch, base, "test", _teste_com_marcadores(240, 250))
     _modelos_falsos(monkeypatch, base, _scorer_marcador)
     monkeypatch.setattr(ww, "pick", lambda cv: next(r for r in cv if r["patience"] == 1 and r["thr"] == 0.5))
-    ww.cmd_eval(True)
+    ww.cmd_eval(False)
     assert _relatorio(base)["test_streaming_official"]["fa_real_speech"] == 1
 
 
