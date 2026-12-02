@@ -2283,29 +2283,21 @@ def _split_problems(kind, split, rep, got, v1, sha_of, small):
 
     `got` são os nomes que o manifesto do split publica, na ordem (`[]` sem manifesto que publique); `v1` diz
     se o arquivo único do cache v1 (`stream_<split>.npz`) está lá; `sha_of(nome)` é o sha256 do shard restaurado.
-    Um split exigido (o `val`, o `fixture` do smoke, o `test` do `WW_TEST_CACHE`) tem que estar listado no
-    report. O cache v1 não tem hash por shard: o report lista `{}`, e isso só vale no dev, com o arquivo
-    único presente e sem manifesto. Os dois lados (o tar, antes de extrair; o work/, antes do eval) usam
-    esta mesma conferência, e a lista é comparada como lista: a ordem do manifesto é parte dela.
+    Um split exigido (o `val`, o `fixture` do smoke, o `test` do `WW_TEST_CACHE`) tem que ter a lista de shards
+    no report. O cache v1 não tem: o report lista `{}`, o split conta como não listado e é recusado, no dev e
+    no teste. Sem hash por shard não há o que conferir, e o `drop` apagaria o arquivo (ele não tem registro de
+    proveniência). Um split que o report não lista só pode estar ausente. Os dois lados (o tar, antes de
+    extrair; o work/, antes do eval) usam esta mesma conferência, e a lista é comparada como lista: a ordem
+    do manifesto é parte dela.
     """
     listed = rep.get("shards_sha256")
-    listed = listed if isinstance(listed, dict) else {}
-    required = kind == "test" or split in splits_for("eval", small, DEV_ONLY)
-    if split not in listed:
-        if required:
-            return [f"o report não lista {split}"]
-        return [f"{split}: há stream e o report não o lista"] if got or v1 else []
-    want = listed[split]
+    want = listed.get(split) if isinstance(listed, dict) else None
+    if not want:  # ausente, `{}` (cache v1) ou nulo
+        if kind == "test" or split in splits_for("eval", small, DEV_ONLY):
+            return [f"o report não lista os shards de {split} (o cache v1 não tem hash por shard)"]
+        return [f"{split}: há stream e o report não lista os shards dele"] if got or v1 else []
     if not isinstance(want, dict):
         return [f"{split}: a lista de shards do report não é um objeto"]
-    if not want:
-        if kind == "test":  # um R0 sem shards de teste listados não prova nada
-            return [f"o report não lista os shards de {split}"]
-        if got:
-            return [f"{split}: o manifesto publica {got}, o report lista []"]
-        if required and not v1:
-            return [f"{split}: o report lista só o cache v1 (sem hash) e stream_{split}.npz não está aqui"]
-        return []
     if got != list(want):
         return [f"{split}: o manifesto publica {got}, o report lista {list(want)}"]
     return [f"{n}: sha256 diferente do que o report lista" for n in got if want[n] != sha_of(n)]

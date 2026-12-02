@@ -671,7 +671,7 @@ def test_gate_confere_a_lista_e_os_hashes_do_que_o_tar_traz(tmp_path):
     assert ww.cache_check("test", tar, origem)
 
 
-def test_gate_exige_a_lista_do_split_no_report_e_trata_o_v1_de_forma_explicita(tmp_path):
+def test_gate_exige_a_lista_do_split_no_report_e_recusa_o_v1(tmp_path):
     arq, nomes = _stream_em_bytes("val")
     com_val = {n: _sha(arq[n]) for n in nomes}
     tar, origem = str(tmp_path / "work.tar"), str(tmp_path / "origem")
@@ -687,11 +687,11 @@ def test_gate_exige_a_lista_do_split_no_report_e_trata_o_v1_de_forma_explicita(t
     assert gate({"val": com_val}, dict(arq)) == []
     # O report sem a lista de `val` não prova nada sobre o stream que o eval pontuaria: recusa, com ou sem stream.
     assert gate({}, sem_stream) and gate({}, arq) and gate({"fixture": {}}, sem_stream)
-    # O v1 (o report lista `{}`): só com o arquivo único e sem manifesto.
-    assert gate({"val": {}}, v1) == []
-    assert gate({"val": {}}, sem_stream)  # o arquivo único não está no tar
-    assert gate({"val": {}}, dict(arq, **{"stream_val.npz": b"v1"}))  # um manifesto publica o que o report não lista
-    assert gate({"test": {}}, {"stream_test.npz": b"v1"}, kind="test")  # o teste não tem v1: não há hash a conferir
+    # O v1 (o report lista `{}`) não tem hash por shard, e o `drop` apagaria o arquivo: recusado no dev e no teste.
+    assert gate({"val": {}}, v1)
+    assert gate({"val": {}}, sem_stream)
+    assert gate({"val": {}}, dict(arq, **{"stream_val.npz": b"v1"}))
+    assert gate({"test": {}}, {"stream_test.npz": b"v1"}, kind="test")
     # No smoke o fixture também é exigido; fora dele, um split listado confere e um não listado só pode faltar.
     fx, fx_nomes = _stream_em_bytes("fixture")
     ambos = dict(arq, **fx)

@@ -1044,28 +1044,26 @@ def test_tar_que_nao_traz_o_stream_do_report_para_antes_do_data_mesmo_com_o_work
         assert arvore(os.path.join(base, "work")) == antes, flag
 
 
-def test_wwcache_exige_o_val_no_report_e_trata_o_v1_de_forma_explicita(tmp_path):
+def test_wwcache_exige_o_val_no_report_e_recusa_o_v1(tmp_path):
     # O tar não traz stream de val e o report não o lista: o eval montaria e pontuaria outro stream. Parar.
-    # O v1 é o caso explícito: o report lista `val: {}` e o tar traz o arquivo único, sem manifesto.
+    # O v1 (o report lista `val: {}`) tem o arquivo único no tar, mas sem hash por shard, e o `drop` o apagaria.
     base_arq = {"stamp.json": b"{}", "clips_pos_val.npz": b"c"}
     casos = {
-        "report sem shards": (base_arq, {}, False),
-        "report só com o fixture": (base_arq, {"fixture": {}}, False),
-        "v1 no report, sem o arquivo no tar": (base_arq, {"val": {}}, False),
-        "v1 no report e no tar": (dict(base_arq, **{"stream_val.npz": b"v1"}), {"val": {}}, True),
+        "report sem shards": (base_arq, {}),
+        "report só com o fixture": (base_arq, {"fixture": {}}),
+        "v1 no report, sem o arquivo no tar": (base_arq, {"val": {}}),
+        "v1 no report e no tar": (dict(base_arq, **{"stream_val.npz": b"v1"}), {"val": {}}),
     }
-    for i, (caso, (arq, shards, passa)) in enumerate(casos.items()):
+    for i, (caso, (arq, shards)) in enumerate(casos.items()):
         base, origem = str(tmp_path / f"run{i}"), str(tmp_path / f"origem{i}")
         montar(base)
         os.makedirs(origem)
         fazer_tar(os.path.join(origem, "work.tar"), arq)
         relatorio(origem, shards_sha256=shards)
         r = rodar(base, cache=origem, dev_only=True)
-        if passa:
-            assert r.returncode == 0 and "eval" in etapas(base), (caso, r.stderr)
-        else:
-            assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), caso
-            assert "eval" not in etapas(base) and "data" not in etapas(base), caso
+        assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), caso
+        assert "eval" not in etapas(base) and "data" not in etapas(base), caso
+        assert "v1" in r.stderr or "não lista" in r.stderr, (caso, r.stderr)
 
 
 def test_o_que_o_data_ou_o_gen_mexem_em_work_ainda_para_antes_do_eval(tmp_path):
