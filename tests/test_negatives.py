@@ -359,6 +359,29 @@ def test_modo_completo_sem_as_fatias_minimas_bloqueia(tmp_path):
             raise AssertionError("fechou o split completo sem as fatias mínimas do MUSAN")
 
 
+def test_modo_completo_com_fatia_do_musan_abaixo_do_minimo_bloqueia(tmp_path):
+    # 15 ruídos de 10 min = 2,5 h: dev fecha as 2,0 h e sobram 0,5 h para test, uma fatia não vazia
+    # mas abaixo do mínimo de 2,0 h. Só olhar se a fatia tem algum arquivo deixava passar.
+    base = str(tmp_path)
+    _tree(base, readers=30, music_license=False, musan_noise=15)
+    with _Root(base, _fake_seconds):
+        with pytest.raises(SystemExit) as e:
+            ww.build_split(False)
+    msg = str(e.value)
+    assert "BLOQUEIO" in msg and "MUSAN" in msg and "test" in msg and "0.50 h" in msg, msg
+
+
+def test_modo_completo_aceita_as_duas_fatias_do_musan_no_minimo(tmp_path):
+    # 24 ruídos de 10 min = 4,0 h: exatamente 2,0 h em cada fatia.
+    base = str(tmp_path)
+    _tree(base, readers=30, music_license=False, musan_noise=24)
+    with _Root(base, _fake_seconds):
+        sp = ww.build_split(False)
+    assert sp["val"]["musan"] and sp["test"]["musan"]
+    assert np.isclose(sp["val"]["sources"]["musan"]["hours"], 2.0)
+    assert np.isclose(sp["test"]["sources"]["musan"]["hours"], 2.0)
+
+
 def test_modo_completo_aceita_a_fatia_do_musan_com_a_musica_removida(tmp_path):
     # A música pode cair (licença), e o ruído fecha a fatia: o protocolo permite.
     base = str(tmp_path)

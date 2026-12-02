@@ -648,13 +648,16 @@ def build_split(small):
     fleurs_test = _cap(_fleurs_files("test"), SMALL_PART_H, small)
     mls_dev = _cap(_mls_files("dev"), SMALL_PART_H, small)
     mls_test = _cap(_mls_files("test"), SMALL_PART_H, small)
-    # No modo completo o MUSAN entra com uma fatia em cada split: sem ela os pisos gerais
-    # fechariam só com o MLS, e o stream deixaria de fora a fonte que o protocolo exige.
+    # No modo completo o MUSAN entra com uma fatia de pelo menos MUSAN_SLICE_H em cada split: sem
+    # ela os pisos gerais fechariam só com o MLS, e o stream deixaria de fora a fonte que o
+    # protocolo exige. Uma fatia que tem arquivo mas não chega ao mínimo também bloqueia.
     if not small:
         for name, part in (("dev", dev_m), ("test", test_m)):
-            if not part:
-                raise SystemExit(f"BLOQUEIO: MUSAN sem fatia em {name} (música mantida: "
-                                 f"{music_kept}, ruído: {len(noise)} arquivos); pisos: {FLOORS}")
+            hours = files_hours(part)
+            if hours < MUSAN_SLICE_H - 1e-9:
+                raise SystemExit(f"BLOQUEIO: MUSAN com {hours:.2f} h em {name}, abaixo do mínimo de "
+                                 f"{MUSAN_SLICE_H} h (música mantida: {music_kept}, ruído: "
+                                 f"{len(noise)} arquivos); pisos: {FLOORS}")
     dev_base = files_hours(mls_dev) + files_hours(dev_m)
     test_base = files_hours(fleurs_test) + files_hours(mls_test) + files_hours(test_m)
 
