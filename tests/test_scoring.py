@@ -235,6 +235,30 @@ def test_diag_conta_pela_voz_gravada_e_pela_reconstruida():
     assert tot2[("pos", "clipe_a")] == 1 and hit2[("pos", "clipe_a")] == 1
 
 
+def test_fa_ci_recusa_exposicao_zero_ou_negativa():
+    # Antes: 0 h devolvia infinito (com aviso) e horas negativas, limite negativo.
+    for h in (0, 0.0, -1.0):
+        try:
+            ww.fa_ci(1, h)
+        except ValueError:
+            continue
+        raise AssertionError(f"aceitou exposição {h}")
+
+
+def test_wilson_sem_amostras_nao_quebra():
+    # Antes: ZeroDivisionError. Sem positivos, o intervalo é o mesmo [0, 1] do placar.
+    assert ww.wilson(0, 0) == (0.0, 1.0)
+
+
+def test_score_stream_recusa_exposicao_nao_positiva():
+    sc, t = blocos([0, 0, 0])
+    try:
+        ww.score_stream(sc, t, [("sent", 1.0, 100.0, "voz_a")], 0.0, 0.5)
+    except ValueError:
+        return
+    raise AssertionError("aceitou exposição de escuta zero")
+
+
 if __name__ == "__main__":
     for nome, fn in list(globals().items()):
         if nome.startswith("test_"):

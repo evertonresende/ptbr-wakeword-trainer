@@ -586,13 +586,17 @@ def triggers(sc, times, thr, refractory=1.0, patience=1):
 
 def fa_ci(alarms, hours):
     """Intervalo exato de Poisson a 95% para alarmes por hora."""
+    if hours <= 0:
+        raise ValueError(f"exposição de escuta não positiva ({hours} h): não há taxa de alarme")
     lo = chi2.ppf(0.025, 2 * alarms) / (2 * hours) if alarms > 0 else 0.0
     hi = chi2.ppf(0.975, 2 * (alarms + 1)) / (2 * hours)
     return float(lo), float(hi)
 
 
 def wilson(hits, n, z=1.959964):
-    """Intervalo de Wilson a 95% para a proporção hits/n."""
+    """Intervalo de Wilson a 95% para a proporção hits/n; sem amostras, [0, 1]."""
+    if n == 0:
+        return 0.0, 1.0
     p = hits / n
     den = 1 + z * z / n
     mid = (p + z * z / (2 * n)) / den
