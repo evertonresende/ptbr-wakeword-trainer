@@ -124,7 +124,7 @@ def test_recall_por_voz_e_pior_voz():
 
 def test_recall_no_limite_de_fa():
     # Um ponto EXATAMENTE no limite (FA/h == 0,5 e == 1,0) é elegível e vence os de FA/h
-    # menor. Com `<=` os recalls são 0,90 e 0,95; trocar por `<` derruba para 0,85 e 0,90.
+    # menor. Com `<=` os recalls são 0,90 e 0,95; trocar por `<` derruba para 0,85 e 0,92.
     curva = [
         {"thr": 0.9, "patience": 1, "recall": 0.95, "fa_per_h": 2.0},
         {"thr": 0.8, "patience": 1, "recall": 0.85, "fa_per_h": 0.45},
