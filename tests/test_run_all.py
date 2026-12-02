@@ -25,6 +25,8 @@ RUN_ALL = os.path.join(RAIZ, "colab", "run_all.sh")
 SHA_STUB = "0123456789abcdef0123456789abcdef01234567"
 
 PY_STUB = """#!/usr/bin/env bash
+# `python -I -c ...` é só a biblioteca padrão (o nome da palavra): roda de verdade, e não entra no registro
+if [ "$1" = "-I" ]; then exec "$REAL_PY" "$@"; fi
 printf '%s\\n' "$*" >> "$STUB_RECORD"
 if [ "$1" = "ww.py" ]; then
   # o que work/ e out/ tinham no momento de cada chamada, para os testes de cache
@@ -38,12 +40,17 @@ if [ -n "${WW_FAIL:-}" ] && [ "$*" = "$WW_FAIL" ]; then
   echo "stub falhou de propósito: $*" >&2
   exit 1
 fi
-# as saídas que cada etapa escreve em out/: o que o save() publica tem que ter nascido neste run
+# as saídas que cada etapa escreve em out/. STUB_MTIME põe a data delas: `stage` (a do stage.txt, que é anterior a
+# tudo o que o run escreve) ou outra data, para o `touch -d`; o que o run publica não pode depender dela
+novo() {
+  echo novo > "$1"
+  case "${STUB_MTIME:-}" in "") ;; stage) touch -r stage.txt "$1";; *) touch -d "$STUB_MTIME" "$1";; esac
+}
 if [ "$1" = "ww.py" ] && [ "$2" = "train" ]; then
-  mkdir -p out; for f in head.pt val_pick.json jabuti.onnx; do echo novo > "out/$f"; done
+  mkdir -p out; for f in head.pt val_pick.json jabuti.onnx; do novo "out/$f"; done
 fi
-if [ "$1" = "ww.py" ] && [ "$2" = "eval" ]; then mkdir -p out; echo novo > out/report.json; fi
-if [ "$1" = "export_tflite.py" ] && [ "$2" = "sample" ]; then mkdir -p out; echo novo > "$3"; fi
+if [ "$1" = "ww.py" ] && [ "$2" = "eval" ]; then mkdir -p out; novo out/report.json; fi
+if [ "$1" = "export_tflite.py" ] && [ "$2" = "sample" ]; then mkdir -p out; novo "$3"; fi
 # o teste que quer mexer em work/ depois de certa etapa põe bin/depois_<etapa>
 if [ "$1" = "ww.py" ] && [ -x "bin/depois_$2" ]; then "bin/depois_$2"; fi
 exit 0
@@ -122,9 +129,13 @@ def montar_artefatos(base):
         escrever(os.path.join(base, "models", nome), "x")
 
 
-def rodar(base, small=False, fail=None, save=None, **extra):
-    """`extra` leva as outras variáveis do script: dev_only=True, cache=<pasta>, test_cache=<pasta>, head=<pasta>."""
+def rodar(base, small=False, fail=None, save=None, mtime=None, **extra):
+    """`extra` leva as outras variáveis do script: dev_only=True, cache=<pasta>, test_cache=<pasta>, head=<pasta>.
+    `mtime` é a data que o python falso dá ao que escreve em out/ (ver STUB_MTIME)."""
     env = dict(os.environ)
+    env.pop("STUB_MTIME", None)
+    if mtime:
+        env["STUB_MTIME"] = mtime
     env["PATH"] = os.path.join(base, "bin") + os.pathsep + env["PATH"]
     env["STUB_RECORD"] = os.path.join(base, "chamadas.txt")
     env["REAL_PY"] = sys.executable
@@ -418,6 +429,70 @@ def test_save_nao_publica_saida_de_execucao_anterior_depois_de_alldone(tmp_path)
         assert ("check.wav" in nomes) == (modo == "smoke" or modo == "cabeça escolhida"), modo
         assert ("val_pick.json" in nomes) == (modo != "cabeça escolhida"), modo  # sem train, o de antes não vale
         assert ("train.log" in nomes) == (modo != "cabeça escolhida"), modo
+
+
+def datar(caminhos, quando):
+    for c in caminhos:
+        os.utime(c, (quando, quando))
+
+
+def test_save_publica_pelo_que_o_run_escreveu_e_nao_pela_data_dos_arquivos(tmp_path):
+    # O save() decidia pelo relógio dos arquivos: um check.wav antigo com data futura saía depois de um ALLDONE sem
+    # sample, e um relatório novo com a data do início ficava de fora. Quem escreveu o quê é registro do script.
+    cab = b"cabeca escolhida"
+    escolhida = str(tmp_path / "escolhida")
+    os.makedirs(escolhida)
+    for n, d in (("head.pt", cab), ("jabuti.onnx", b"onnx escolhido")):
+        with open(os.path.join(escolhida, n), "wb") as f:
+            f.write(d)
+    relatorio(escolhida, head_sha256=sha_de(cab), onnx_sha256=sha_de(b"onnx escolhido"))
+    velhos = ("report.json", "val_pick.json", "head.pt", "jabuti.onnx", "check.wav")
+    agora = time.time()
+    for quando, data in (("futura", agora + 86400), ("agora", agora), ("daqui a pouco", agora + 5)):
+        # 1) dev-only até o ALLDONE: sem sample, o check.wav antigo não sai; o relatório novo sai com data de antes
+        for mtime in ("stage", "1 day ago"):
+            base, destino = str(tmp_path / f"run-dev-{quando}-{mtime[:5]}"), str(tmp_path / f"save-dev-{quando}-{mtime[:5]}")
+            montar(base)
+            montar_artefatos(base)
+            datar([os.path.join(base, "out", n) for n in velhos], data)
+            r = rodar(base, save=destino, dev_only=True, mtime=mtime)
+            assert r.returncode == 0 and stages(base)[-1].endswith("ALLDONE"), (quando, mtime, r.stderr)
+            assert "check.wav" not in lista(destino), (quando, mtime)
+            assert open(os.path.join(destino, "report.json")).read() == "novo\n", (quando, mtime)
+            assert open(os.path.join(destino, "head.pt")).read() == "novo\n", (quando, mtime)
+        # 2) recusa antes do data: nada de out/ foi escrito, então nada de out/ sai
+        base, destino = str(tmp_path / f"run-recusa-{quando}"), str(tmp_path / f"save-recusa-{quando}")
+        montar(base)
+        montar_artefatos(base)
+        datar([os.path.join(base, "out", n) for n in velhos], data)
+        r = rodar(base, save=destino, dev_only=True, test_cache=str(tmp_path / "r0"))
+        assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), quando
+        assert not [n for n in lista(destino) if n in velhos], quando
+        # 3) cabeça escolhida: sem train, o val_pick.json antigo não sai
+        base, destino = str(tmp_path / f"run-cab-{quando}"), str(tmp_path / f"save-cab-{quando}")
+        montar(base)
+        montar_artefatos(base)
+        datar([os.path.join(base, "out", n) for n in velhos], data)
+        r = rodar(base, save=destino, head=escolhida, mtime="stage")
+        assert r.returncode == 0 and stages(base)[-1].endswith("ALLDONE"), (quando, r.stderr)
+        assert "val_pick.json" not in lista(destino), quando
+        assert open(os.path.join(destino, "report.json")).read() == "novo\n", quando
+        assert open(os.path.join(destino, "head.pt"), "rb").read() == cab, quando  # copiada pelo run
+
+
+def test_ww_save_copia_o_log_do_train_que_falha_sem_saida_antiga(tmp_path):
+    base, destino = str(tmp_path / "run"), str(tmp_path / "save")
+    montar(base)
+    montar_artefatos(base)
+    escrever(os.path.join(base, "train.log"), "OLD train.log\n")
+    r = rodar(base, fail="ww.py train", save=destino)
+    assert r.returncode != 0
+    nomes = set(lista(destino))
+    assert {"stage.txt", "run_info.txt", "setup.log", "data.log", "train.log"} <= nomes  # o log da etapa que falhou
+    assert "OLD" not in open(os.path.join(destino, "train.log")).read()  # é o deste run, não o de antes
+    for n in ("report.json", "val_pick.json", "head.pt", "jabuti.onnx", "check.wav", "eval.log", "sample.log"):
+        assert n not in nomes, n  # o train falhou antes de escrever, e o resto nem rodou
+    assert "FAILED" in open(os.path.join(destino, "stage.txt")).read()
 
 
 def test_recusa_antes_do_data_nao_publica_saida_de_execucao_anterior(tmp_path):

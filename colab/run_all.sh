@@ -17,19 +17,19 @@ set -e
 cd "$(dirname "$0")/.."
 st() { echo "$(date -u +%H:%M:%S) $*" >> stage.txt; }
 info() { echo "$*" >> run_info.txt; }
-# O que vale a pena guardar fora do runtime: o registro, o progresso, os logs e os arquivos
-# pequenos que o export e o check precisam depois. Só copia o que existir e que este run escreveu.
+# O que este run escreveu e o save() publica: nomes relativos à pasta da execução, na ordem em que nascem. Cada
+# etapa registra o que sabe que escreveu: o log, antes de a etapa começar (o `>` o recria, e o de cada etapa que
+# falha também sai); os arquivos de out/, só depois de a etapa terminar bem. O que já estava em out/ ou o que
+# um run anterior deixou nunca entra, qualquer que seja a data do arquivo. O registro e o progresso recomeçam a
+# cada run (abaixo).
+pub=(stage.txt run_info.txt)
+# O que vale a pena guardar fora do runtime: o registro, o progresso, os logs e os arquivos pequenos que o
+# export e o check precisam depois. Só copia o que este run registrou e que existe.
 save() {
   [ -n "${WW_SAVE:-}" ] || return 0
   mkdir -p "$WW_SAVE" 2>/dev/null || { echo "WW_SAVE não pôde ser criado" >&2; return 0; }
-  # O registro e o progresso recomeçam a cada run (no começo deste script). Os logs e o que está em out/ só
-  # saem se este run os escreveu: o que é de antes de `$mark` ficou da execução anterior (um check.wav
-  # oficial num run sem sample, o report.json de um run que parou antes do eval) e não é deste run.
-  for f in stage.txt run_info.txt; do
+  for f in "${pub[@]}"; do
     [ -e "$f" ] && cp -f "$f" "$WW_SAVE"/ 2>/dev/null || true
-  done
-  for f in *.log out/report.json out/val_pick.json out/head.pt out/*.onnx out/check.wav; do
-    [ -e "$f" ] && [ "$f" -nt "$mark" ] && cp -f "$f" "$WW_SAVE"/ 2>/dev/null || true
   done
   for f in models/melspectrogram.onnx models/embedding_model.onnx; do
     [ -e "$f" ] && cp -f "$f" "$WW_SAVE"/ 2>/dev/null || true
@@ -67,13 +67,16 @@ if [ -n "$why" ]; then
   exit 1
 fi
 # Nada da execução anterior entra no que este run publica. O progresso e o registro recomeçam aqui
-# (o stage.txt só cresce, e o save() copiava o de antes junto). `$mark` marca o começo: o save() só leva
-# o que foi escrito depois dele. O sleep dá folga ao relógio dos arquivos, que anda em passos de até 10 ms:
-# o que já existia fica estritamente antes do marcador, e o que o run escreve, depois.
+# (o stage.txt só cresce, e o save() copiava o de antes junto).
 rm -f stage.txt run_info.txt
-mark=$(mktemp) || exit 1
-trap 'rm -f "$mark"' EXIT
-sleep 0.02
+# O nome do ONNX da palavra (out/<nome>.onnx), lido do JSON dela só com a biblioteca padrão: o ww.py importa
+# módulos que o setup instala, e isto roda antes dele. Quem publica (WW_SAVE) ou copia a cabeça (WW_HEAD) o usa;
+# sem um nome válido, o ONNX fica de fora.
+onnx=
+if [ -n "${WW_SAVE:-}" ] || [ -n "${WW_HEAD:-}" ]; then
+  onnx=$(python -I -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["name"])' "${WW_WORD:-words/jabuti.json}" 2>/dev/null) || onnx=
+  [[ $onnx =~ ^[a-z0-9_-]+$ ]] || onnx=
+fi
 if [ -n "${WW_SAVE:-}" ]; then
   # O destino também recomeça: o que ele guardava da execução anterior (um test.tar e o .sha256 dele, um
   # check.wav, um report.json) não pode ficar ao lado do que este run publica. Só os nomes que o script escreve.
@@ -123,7 +126,7 @@ pack_work() {
   pack_one work work.tar || return 1
   if [ "$small" = 0 ] && [ "$dev" = 0 ]; then pack_one test test.tar || return 1; fi
 }
-st setup; bash colab/setup.sh > setup.log 2>&1
+st setup; pub+=(setup.log); bash colab/setup.sh > setup.log 2>&1
 # Registro da execução: comando, commit, data, máquina e versões. Nada absoluto, nem host name.
 : > run_info.txt
 info "date_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -187,28 +190,29 @@ if [ -n "${WW_TEST_CACHE:-}" ]; then
 fi
 if [ "$cache_sha" = none ]; then info "cache: none"; else info "cache: restored $cache_sha"; fi
 if [ "$test_cache_sha" = none ]; then info "test_cache: none"; else info "test_cache: restored $test_cache_sha"; fi
-st data; python ww.py data "${ARGS[@]}" > data.log 2>&1
+st data; pub+=(data.log); python ww.py data "${ARGS[@]}" > data.log 2>&1
 # O data regrava o split e a lista de leitores: só agora dá para ver o que o cache não serve a este run.
 if [ -n "${WW_CACHE:-}" ]; then
-  st drop; python ww.py drop "${ARGS[@]}" > drop.log 2>&1
+  st drop; pub+=(drop.log); python ww.py drop "${ARGS[@]}" > drop.log 2>&1
   grep '^cache_drop:' drop.log >> run_info.txt || info "cache_drop:"
 fi
 st gen; N=${GEN_PARTS:-3}; pids=()
-for i in $(seq 0 $((N - 1))); do python ww.py gen --part "$i/$N" "${ARGS[@]}" > "gen$i.log" 2>&1 & pids+=($!); done
+for i in $(seq 0 $((N - 1))); do pub+=("gen$i.log"); python ww.py gen --part "$i/$N" "${ARGS[@]}" > "gen$i.log" 2>&1 & pids+=($!); done
 for pid in "${pids[@]}"; do wait "$pid"; done
-st feats; python ww.py feats "${ARGS[@]}" > feats.log 2>&1
+st feats; pub+=(feats.log); python ww.py feats "${ARGS[@]}" > feats.log 2>&1
 pack_work
 if [ -n "${WW_HEAD:-}" ]; then
-  # A cabeça escolhida entra pronta: não treina. O nome do ONNX vem da palavra, não de um glob (a pasta
-  # de save também guarda os dois modelos de base).
+  # A cabeça escolhida entra pronta: não treina.
   st head; mkdir -p out
-  onnx=$(python ww.py cache name "${ARGS[@]}") || die "não consegui o nome da palavra"
+  [ -n "$onnx" ] || die "não consegui o nome da palavra"
   cp "$WW_HEAD/head.pt" out/head.pt || die "falta head.pt em WW_HEAD"
   cp "$WW_HEAD/$onnx.onnx" "out/$onnx.onnx" || die "falta $onnx.onnx em WW_HEAD"
+  pub+=(out/head.pt "out/$onnx.onnx")
   info "head: $(sha256sum out/head.pt | cut -d' ' -f1)"
   info "onnx: $(sha256sum "out/$onnx.onnx" | cut -d' ' -f1)"
 else
-  st train; python ww.py train "${ARGS[@]}" > train.log 2>&1
+  st train; pub+=(train.log); python ww.py train "${ARGS[@]}" > train.log 2>&1
+  pub+=(out/head.pt out/val_pick.json ${onnx:+"out/$onnx.onnx"})
 fi
 # O que cada flag restaurou tem que ser, byte a byte, o que o report da origem diz: antes do eval pontuar. O tar já
 # foi conferido antes de extrair; isto repete a conferência em work/, depois de o data, o drop e o gen mexerem nele.
@@ -221,14 +225,14 @@ fi
 if [ -n "${WW_HEAD:-}" ]; then
   python ww.py cache verify head "$WW_HEAD" "${ARGS[@]}" || die "head.pt ou ONNX difere do report.json de WW_HEAD"
 fi
-st eval; python ww.py eval "${ARGS[@]}" > eval.log 2>&1
+st eval; pub+=(eval.log); python ww.py eval "${ARGS[@]}" > eval.log 2>&1; pub+=(out/report.json)
 # O pack do fim vem logo depois do eval, antes do sample: o sample só lê o shard 0 e escreve o wav, e se ele
 # falhar o cache (com os streams) já está guardado.
 pack_work
 # O wav do `check` sai daqui: voz de teste (no smoke, o fixture), com a palavra e as parecidas. Antes do fim,
 # e o save copia. Um run só com o dev não tem teste nem fixture: sem sample.
 if [ "$dev" = 0 ] || [ "$small" = 1 ]; then
-  st sample; python export_tflite.py sample out/check.wav "${SMALL[@]}" > sample.log 2>&1
+  st sample; pub+=(sample.log); python export_tflite.py sample out/check.wav "${SMALL[@]}" > sample.log 2>&1; pub+=(out/check.wav)
 fi
 # Uso de disco no fim, em caminhos relativos, para o run_info dizer onde o espaço foi.
 for d in data voices models work out; do
