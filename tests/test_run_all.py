@@ -1044,6 +1044,36 @@ def test_tar_que_nao_traz_o_stream_do_report_para_antes_do_data_mesmo_com_o_work
         assert arvore(os.path.join(base, "work")) == antes, flag
 
 
+def test_shard_base_a_mais_no_tar_para_antes_do_data_com_o_work_identico(tmp_path):
+    # O tar traz o manifesto e os shards que o report lista, com os hashes certos, e mais um shard base de outra
+    # geração. Antes do gate, ele ia para work/ e o eval de teste o lia. Um tar de cada tipo; o work/ não muda.
+    for flag, split, tar in (("cache", "val", "work.tar"), ("test_cache", "test", "test.tar")):
+        completo = stream_falso(split)
+        arq = dict(completo, **{"stamp.json": b"{}"} if flag == "cache" else {})
+        for caso, nome in (("outra geração", f"stream_{split}_bbbbbbbbbbbb_0.npz"),
+                           ("embeddings", f"stream_{split}_aaaaaaaaaaaa_0.npz.emb.npz")):
+            base, origem = str(tmp_path / f"run-{flag}-{caso}"), str(tmp_path / f"origem-{flag}-{caso}")
+            montar(base)
+            escrever_work(base, {"keep.bin": b"antes"})
+            os.makedirs(origem)
+            fazer_tar(os.path.join(origem, tar), dict(arq, **{nome: b"a mais"}))
+            relatorio(origem, shards_sha256={split: shards_de(completo)})
+            antes = arvore(os.path.join(base, "work"))
+            r = rodar(base, dev_only=(flag == "cache"), **{flag: origem})
+            assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), (flag, caso)
+            assert nome in r.stderr, (flag, caso, r.stderr)
+            assert "data" not in etapas(base) and "eval" not in etapas(base), (flag, caso)
+            assert arvore(os.path.join(base, "work")) == antes, (flag, caso)
+        # o controle: o mesmo tar sem o que sobra passa e alcança o data
+        base, origem = str(tmp_path / f"run-{flag}-ok"), str(tmp_path / f"origem-{flag}-ok")
+        montar(base)
+        os.makedirs(origem)
+        fazer_tar(os.path.join(origem, tar), arq)
+        relatorio(origem, shards_sha256={split: shards_de(completo)})
+        rodar(base, dev_only=(flag == "cache"), **{flag: origem})
+        assert "data" in etapas(base), flag
+
+
 def test_wwcache_exige_o_val_no_report_e_recusa_o_v1(tmp_path):
     # O tar não traz stream de val e o report não o lista: o eval montaria e pontuaria outro stream. Parar.
     # O v1 (o report lista `val: {}`) tem o arquivo único no tar, mas sem hash por shard, e o `drop` o apagaria.

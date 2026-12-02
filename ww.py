@@ -2315,6 +2315,21 @@ def _tar_published(t, reg, split):
     return names if manifest_names_ok(split, names) and all(n in reg for n in names) else []
 
 
+def _tar_base(name):
+    """`name` é um arquivo base de stream (manifesto, shard, `.emb.npz`, v1), e não um `extra`."""
+    return bool(_STREAM_BASE.match(name)) and not _STREAM_EXTRA.match(name)
+
+
+def _tar_extras(reg, split, got):
+    """Os arquivos base do split que estão no tar e o manifesto dele não cita (ele mesmo e `got` ficam de fora).
+
+    `cache_members` empacota só o manifesto e o que ele cita, então o que sobra é de outra geração, um `.emb.npz`
+    ou o v1 ao lado do manifesto: nada disso pode entrar em work/ só porque os citados estão certos.
+    """
+    return sorted(n for n in reg if _tar_base(n) and _STREAM_BASE.match(n).group(1) == split
+                  and n != f"stream_{split}.json" and n not in got)
+
+
 def _tar_sha256(t, member):
     import hashlib
     h = hashlib.sha256()
@@ -2343,10 +2358,13 @@ def cache_check(kind, tar, folder=None, small=False):
             if rep is None:
                 return [f"sem report.json legível em {folder}"]
             reg = {m.name: m for m in infos}
-            return [p for split in _CACHE_SPLITS[kind]
-                    for p in _split_problems(kind, split, rep, _tar_published(t, reg, split),
-                                             f"stream_{split}.npz" in reg,
-                                             lambda n: _tar_sha256(t, reg[n]), small)]
+            splits = sorted(set(_CACHE_SPLITS[kind]) | {_STREAM_BASE.match(n).group(1) for n in reg if _tar_base(n)})
+            return [p for split in splits
+                    for p in (_split_problems(kind, split, rep, _tar_published(t, reg, split),
+                                              f"stream_{split}.npz" in reg,
+                                              lambda n: _tar_sha256(t, reg[n]), small)
+                              + [f"{split}: o tar traz {n}, que o manifesto não cita"
+                                 for n in _tar_extras(reg, split, _tar_published(t, reg, split))])]
     except (OSError, tarfile.TarError) as e:
         return [f"{os.path.basename(tar)} ilegível: {e}"]
 

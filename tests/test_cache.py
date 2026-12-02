@@ -671,6 +671,28 @@ def test_gate_confere_a_lista_e_os_hashes_do_que_o_tar_traz(tmp_path):
     assert ww.cache_check("test", tar, origem)
 
 
+def test_gate_recusa_shard_base_a_mais_no_tar_mesmo_com_os_citados_certos(tmp_path):
+    # O tar traz o manifesto e cada shard que ele cita, com o hash do report; o que sobra é um shard base da
+    # mesma divisão que ninguém cita. Ele entraria em work/ (e o eval de teste o leria).
+    for kind, split in (("work", "val"), ("test", "test")):
+        arq, nomes = _stream_em_bytes(split)
+        arq = dict(arq, **({"stamp.json": b"x"} if kind == "work" else {}))
+        origem = str(tmp_path / f"origem-{kind}")
+        _relatorio_de(origem, shards_sha256={split: {n: _sha(arq[n]) for n in nomes}})
+        tar = str(tmp_path / f"{kind}.tar")
+        _grava_tar(tar, arq)
+        assert ww.cache_check(kind, tar, origem) == [], kind  # o controle
+        extras = {
+            "outra geração": f"stream_{split}_bbbbbbbbbbbb_0.npz",
+            "shard numerado da rodada antiga": f"stream_{split}_7.npz",
+            "embeddings de um shard": f"{nomes[0]}.emb.npz",
+            "arquivo único v1 ao lado do manifesto": f"stream_{split}.npz",
+        }
+        for caso, nome in extras.items():
+            _grava_tar(tar, dict(arq, **{nome: b"a mais"}))
+            assert [nome in p for p in ww.cache_check(kind, tar, origem)] == [True], (kind, caso)
+
+
 def test_gate_exige_a_lista_do_split_no_report_e_recusa_o_v1(tmp_path):
     arq, nomes = _stream_em_bytes("val")
     com_val = {n: _sha(arq[n]) for n in nomes}
