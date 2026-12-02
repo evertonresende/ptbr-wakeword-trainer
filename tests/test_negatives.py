@@ -306,7 +306,7 @@ def _junta(partes):
 
 
 def test_paciencia_atravessa_a_fronteira_do_shard():
-    # Um bloco acima no fim do shard 1 e outro no começo do shard 2: juntos são dois
+    # Dois blocos seguidos acima do limiar, um no fim de um shard e outro no começo do
     # seguinte: a série inteira fecha paciência 2. Cada shard medido sem o outro, não.
     a = _blocos([0, 0, 1])
     b = _blocos([1, 0, 0])
@@ -333,7 +333,7 @@ def test_refratario_atravessa_a_fronteira_do_shard():
 
 
 def test_paciencia_4_fecha_no_bloco_seguinte_ao_shard():
-    # Três blocos acima no fim de um shard e o quarto no começo do outro: paciência 4
+    # Quatro blocos seguidos acima do limiar, o último no começo do shard seguinte: só a
     # série inteira fecha paciência 4. Cada shard medido sem o outro fica abaixo de 4.
     a = _blocos([0, 1, 1, 1])
     b = _blocos([1, 0, 0, 0])
