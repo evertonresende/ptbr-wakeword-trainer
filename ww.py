@@ -2118,13 +2118,18 @@ def _update_prov(mutate):
 def record_provenance(names, values, built_from=()):
     """Anota, para cada arquivo de `names`, os valores de que ele é feito e o sha256 dele.
 
+    `built_from` são os arquivos de work/ de que ele é feito: o registro guarda o sha256 de cada um (`from`),
+    porque o nome, por si só, não diz se o insumo ainda é o mesmo.
+
     Artefato oficial do teste não ganha registro: ele vai para o `test.tar`, e quem o restaura
     confere o sha256 do `report.json` da R0, não estes registros.
     """
+    de = {f: sha256_file(path("work", f)) for f in sorted(built_from)}
+
     def mutate(rec):
         for n in names:
             if not is_test_artifact(n):
-                rec[n] = {"values": values, "sha256": sha256_file(path("work", n)), "from": sorted(built_from)}
+                rec[n] = {"values": values, "sha256": sha256_file(path("work", n)), "from": de}
     _update_prov(mutate)
 
 
@@ -2151,14 +2156,26 @@ def stale_files(records, present, expected, sha_of, groups=()):
     """Os arquivos de `present` que o cache não pode reaproveitar, por esta ordem de razões:
 
     sem registro, valores diferentes dos desta execução, sha256 diferente do registrado, e tudo
-    o que foi feito de um arquivo que caiu (`from`). Um stream cai inteiro: o manifesto e os
-    shards que ele cita formam um grupo.
+    o que foi feito de um arquivo que caiu, que sumiu ou que tem outro sha256 que o registrado (`from`: cada
+    insumo com o sha256 dele; um registro só com nomes não prova nada). Um stream cai inteiro: o manifesto e
+    os shards que ele cita formam um grupo.
     """
+    shas = {}
+
+    def sha(n):  # o sha256 dos arquivos grandes é calculado só na primeira consulta
+        if n not in shas:
+            shas[n] = sha_of(n)
+        return shas[n]
+
+    def insumos(n):
+        de = records.get(n, {}).get("from") or {}
+        return de if isinstance(de, dict) else dict.fromkeys(de)
+
     drop = set()
     for n in present:
         rec = records.get(n)
         vals = expected(n)
-        if rec is None or vals is None or rec["values"] != vals or rec["sha256"] != sha_of(n):
+        if rec is None or vals is None or rec["values"] != vals or rec["sha256"] != sha(n):
             drop.add(n)
     while True:
         antes = len(drop)
@@ -2166,7 +2183,8 @@ def stale_files(records, present, expected, sha_of, groups=()):
             if drop & set(g):
                 drop |= set(g)
         for n in present:
-            if n not in drop and set(records.get(n, {}).get("from", ())) & drop:
+            if n not in drop and any(i in drop or i not in present or want is None or sha(i) != want
+                                     for i, want in insumos(n).items()):
                 drop.add(n)
         if len(drop) == antes:
             return sorted(drop)

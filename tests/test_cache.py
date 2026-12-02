@@ -292,7 +292,7 @@ def test_cada_etapa_grava_o_registro_do_que_escreveu(monkeypatch, tmp_path):
     for n in nomes - {"stamp.json", "split.json", ww.PROV_FILE}:
         assert n in rec, n
         assert rec[n]["sha256"] == ww.sha256_file(os.path.join(base, "work", n)), n
-    assert rec["feat_pos.npy"]["from"] == sorted(n for n in nomes if n.startswith("clips_pos_train"))
+    assert sorted(rec["feat_pos.npy"]["from"]) == sorted(n for n in nomes if n.startswith("clips_pos_train"))
     assert rec["feat_speech.npy"]["values"]["train_readers"] == READERS
 
 
@@ -346,6 +346,31 @@ def test_feat_mined_cai_com_a_cabeca_ou_com_um_feat_que_ela_pontuou(monkeypatch,
     _work_com_registros(monkeypatch, base2, mined=True)
     monkeypatch.setenv("WW_MLS_TRAIN_FILES", "all")
     assert _derruba(monkeypatch, base2, capsys) == ["feat_mined.npy", "feat_speech.npy"]
+
+
+def test_feat_mined_registra_e_confere_a_identidade_dos_insumos(monkeypatch, tmp_path, capsys):
+    base = str(tmp_path)
+    _work_com_registros(monkeypatch, base, mined=True)
+    with open(os.path.join(base, "work", ww.PROV_FILE), encoding="utf-8") as f:
+        de = json.load(f)["feat_mined.npy"]["from"]
+    assert set(de) == {"feat_speech.npy", "feat_sent.npy", "feat_noise.npy"}  # cada insumo, com o sha256 dele
+    assert de["feat_speech.npy"] == ww.sha256_file(os.path.join(base, "work", "feat_speech.npy"))
+    # o insumo sumiu do work/: o feat_mined não tem como dizer de que foi feito
+    os.remove(os.path.join(base, "work", "feat_speech.npy"))
+    assert _derruba(monkeypatch, base, capsys) == ["feat_mined.npy"]
+    # o insumo foi trocado por outro arquivo, com o registro próprio e válido: o feat_mined é de outro
+    base2 = str(tmp_path / "b")
+    os.makedirs(base2)
+    _work_com_registros(monkeypatch, base2, mined=True)
+    np.save(os.path.join(base2, "work", "feat_speech.npy"), np.ones((3, 16, 96), np.float16))
+    ww.record_files(["feat_speech.npy"], False)
+    assert _derruba(monkeypatch, base2, capsys) == ["feat_mined.npy"]
+    assert "feat_speech.npy" in _nomes_do_work(base2)  # o novo arquivo, que é válido, fica
+    # um registro de `from` só com nomes (sem sha256) não prova nada: cai
+    antigo = {"feat_speech.npy": {"values": 1, "sha256": "a", "from": []},
+              "feat_mined.npy": {"values": 2, "sha256": "b", "from": ["feat_speech.npy"]}}
+    assert ww.stale_files(antigo, ["feat_speech.npy", "feat_mined.npy"], lambda n: {"feat_speech.npy": 1, "feat_mined.npy": 2}[n],
+                          lambda n: {"feat_speech.npy": "a", "feat_mined.npy": "b"}[n]) == ["feat_mined.npy"]
 
 
 def test_arquivo_sem_registro_cai(monkeypatch, tmp_path, capsys):
