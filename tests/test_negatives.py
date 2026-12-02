@@ -427,6 +427,132 @@ def test_cmd_data_checa_o_split_antes_de_gerar(tmp_path):
         ww.ROOT, ww.file_seconds, ww.download_data, ww.build_split = antigos
 
 
+# ---------------------------------------------------------------- shards e manifesto
+def _emb_ok(shards, **kw):
+    n = sum(len(s["x"]) for s in shards) // ww.FRAME
+    return np.zeros((n, 96), np.float32), (np.arange(n) + 1) * ww.FRAME / ww.SR
+
+
+def _emb_por_shard(shards, **kw):
+    """Um quadro por 16.000 amostras de cada shard, contando pelo tamanho de cada um."""
+    out, times = [], []
+    for s in shards:
+        n = max(1, int(s["n"]) // ww.FRAME)
+        out.append(np.zeros((n, 96), np.float32))
+        times.append((int(s["offset"]) + np.arange(n) * ww.FRAME) / ww.SR)
+    return np.concatenate(out), np.concatenate(times)
+
+
+def _stream_x():
+    return np.zeros(int(0.35 * 3600 * ww.SR), np.int16)  # 4 shards de 0,1 h no small
+
+
+def test_conjunto_parcial_de_shard_nunca_e_lido_como_cache(tmp_path):
+    # Uma falha no meio deixa alguns `stream_<split>_<i>.npz` no disco. Sem o manifesto que
+    # publica o conjunto, eles não são cache: o leitor não os aceita.
+    base = str(tmp_path)
+    work = os.path.join(base, "work")
+    os.makedirs(work, exist_ok=True)
+    for i in range(2):
+        np.savez(os.path.join(work, f"stream_val_{i}.npz"), x=np.zeros(10, np.int16), offset=10 * i)
+    with _Root(base):
+        assert ww.stream_shard_files("val") == []
+        try:
+            ww.load_stream("val")
+        except FileNotFoundError:
+            pass
+        else:
+            raise AssertionError("leu um conjunto parcial como cache")
+
+
+def test_falha_antes_da_publicacao_e_nova_execucao(tmp_path):
+    base = str(tmp_path)
+    os.makedirs(os.path.join(base, "work"), exist_ok=True)
+    x = _stream_x()
+    real = ww.stream_embeddings_shards
+
+    def emb_falha(shards, **kw):
+        raise RuntimeError("falha de propósito no embedding")
+    with _Root(base):
+        ww.stream_embeddings_shards = emb_falha
+        try:
+            try:
+                ww.write_stream_shards("val", x, [], [], [], True)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("publicou com a falha no embedding")
+            assert ww.stream_shard_files("val") == []
+            sobra = [n for n in os.listdir(os.path.join(base, "work")) if n.startswith("stream_val_")]
+            assert sobra == [], sobra  # nada com nome público ficou para trás
+        finally:
+            ww.stream_embeddings_shards = real
+        # Nova execução: o conjunto fecha e é lido.
+        ww.stream_embeddings_shards = _emb_ok
+        try:
+            paths = ww.write_stream_shards("val", x, [], [], [], True)
+        finally:
+            ww.stream_embeddings_shards = real
+        assert len(paths) >= 3 and ww.stream_shard_files("val") == paths
+        assert len(ww.load_stream("val")["times"]) > 0
+
+
+def test_falha_durante_a_publicacao_e_nova_execucao(tmp_path):
+    # O manifesto é trocado por último. Uma falha antes dele deixa o conjunto incompleto:
+    # sem manifesto, ele não é cache, mesmo com os shards já nos nomes públicos.
+    base = str(tmp_path)
+    os.makedirs(os.path.join(base, "work"), exist_ok=True)
+    x = _stream_x()
+    real = ww.os.replace
+    real_emb = ww.stream_embeddings_shards
+
+    def replace_falha(src, dst):
+        if dst.endswith(".json"):
+            raise OSError("falha de propósito ao publicar o manifesto")
+        return real(src, dst)
+    with _Root(base):
+        ww.stream_embeddings_shards = _emb_ok
+        try:
+            ww.os.replace = replace_falha
+            try:
+                ww.write_stream_shards("val", x, [], [], [], True)
+            except OSError:
+                pass
+            else:
+                raise AssertionError("publicou o conjunto sem o manifesto")
+            assert ww.stream_shard_files("val") == []
+            try:
+                ww.load_stream("val")
+            except FileNotFoundError:
+                pass
+            else:
+                raise AssertionError("leu o conjunto parcial")
+        finally:
+            ww.os.replace = real
+        try:
+            paths = ww.write_stream_shards("val", x, [], [], [], True)
+        finally:
+            ww.stream_embeddings_shards = real_emb
+        assert ww.stream_shard_files("val") == paths
+        assert len(ww.load_stream("val")["times"]) > 0
+
+
+def test_cache_v1_sem_manifesto_continua_legivel(tmp_path):
+    # O cache v1 é um arquivo só, `stream_<split>.npz`, sem manifesto: segue valendo.
+    base = str(tmp_path)
+    os.makedirs(os.path.join(base, "work"), exist_ok=True)
+    n = int(0.05 * 3600 * ww.SR)
+    np.savez(os.path.join(base, "work", "stream_val.npz"), x=np.zeros(n, np.int16),
+             offset=0, events=json.dumps([]), texts=json.dumps([]), hours=n / ww.SR / 3600,
+             emb=np.zeros((max(1, n // ww.FRAME), 96), np.float32),
+             times=(np.arange(max(1, n // ww.FRAME)) + 1) * ww.FRAME / ww.SR)
+    with _Root(base):
+        assert ww.stream_shard_files("val") == []
+        st = ww.load_stream("val")
+    assert len(st["times"]) > 0 and st["shards"] == []
+
+
+# ---------------------------------------------------------------- leitura sob demanda
 # ---------------------------------------------------------------- filtro da palavra
 def test_palavra_no_transcrito_fica_fora_e_fleurs_dev_nunca_entra(tmp_path):
     base = str(tmp_path)

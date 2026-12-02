@@ -1117,14 +1117,30 @@ def audio_shards(x, max_samples):
 
 
 def stream_shard_files(split):
-    """Os shards de um split, em ordem numérica (stream_<split>_<i>.npz)."""
-    pat = re.compile(rf"stream_{re.escape(split)}_(\d+)\.npz$")
-    fs = [f for f in glob.glob(path("work", f"stream_{split}_*.npz")) if pat.search(f)]
-    return sorted(fs, key=lambda f: int(pat.search(f).group(1)))
+    """Os shards de um split, em ordem numérica, **só quando o manifesto os publica**.
+
+    Um conjunto de shards só conta como cache quando o manifesto, gravado por último e por
+    `os.replace`, diz quais arquivos o formam. Um conjunto parcial deixado por uma falha no
+    meio da publicação não tem manifesto e, por isso, não é lido como cache.
+    """
+    man = stream_manifest_path(split)
+    if not os.path.exists(man):
+        return []
+    with open(man, encoding="utf-8") as f:
+        names = json.load(f)
+    paths = [path("work", n) for n in names]
+    return paths if all(os.path.exists(p) for p in paths) else []
+
+
+def stream_manifest_path(split):
+    return path("work", f"stream_{split}.json")
 
 
 def stream_shard_path(split, i):
     """Shard `i`; no cache v1 (um arquivo só), o shard 0 é o arquivo sem índice."""
+    ps = stream_shard_files(split)
+    if ps:
+        return ps[i]
     fn = path("work", f"stream_{split}_{i}.npz")
     if os.path.exists(fn) or i != 0:
         return fn
@@ -1132,7 +1148,12 @@ def stream_shard_path(split, i):
 
 
 def write_stream_shards(split, x, events, texts, sources, small):
-    """Grava o áudio em shards e depois seus embeddings, com os eventos em tempo do stream inteiro."""
+    """Grava o áudio em shards e depois seus embeddings, com os eventos em tempo do stream inteiro.
+
+    Os shards são preparados com nome temporário, fora dos nomes públicos, e só o manifesto
+    (`stream_<split>.json`, trocado por `os.replace`) publica o conjunto inteiro. Uma falha
+    antes ou durante a publicação não deixa conjunto que o leitor aceite como cache.
+    """
     max_n = stream_shard_seconds(small)
     parts = audio_shards(x, max_n)
     hours = len(x) / SR / 3600
@@ -1140,29 +1161,54 @@ def write_stream_shards(split, x, events, texts, sources, small):
     for p in parts:
         starts.append(off)
         off += len(p)
+    tag = f".tmp{os.getpid()}.npz"  # termina em `.npz`: np.savez não acrescenta outro
+    tmp, names = [], []
+    try:
+        for i, p in enumerate(parts):
+            name = f"stream_{split}_{i}.npz"
+            fn = path("work", f"stream_{split}_{i}{tag}")
+            a, b = starts[i], starts[i] + len(p)
+            ev = [e for e in events if a <= int(round(e[1] * SR)) < b]
+            tx = [t for e, t in zip(events, texts) if a <= int(round(e[1] * SR)) < b]
+            src = [(max(s, a / SR), min(e, b / SR), name_)
+                   for s, e, name_ in sources if min(e, b / SR) > max(s, a / SR)]
+            np.savez(fn, x=p, offset=a, events=json.dumps(ev), texts=json.dumps(tx),
+                     sources=json.dumps(src), hours=hours)
+            tmp.append(fn)
+            names.append(name)
+        shards = load_audio_shards(tmp)
+        emb, times = stream_embeddings_shards(shards)
+        del shards  # solta o que o leitor abriu antes de reescrever os arquivos
+        # Cada quadro mora no shard que contém o fim do seu áudio; a série juntada fica na ordem do tempo.
+        idx = np.searchsorted(np.array(starts), times * SR, side="right") - 1
+        idx = np.clip(idx, 0, len(parts) - 1)
+        for i, fn in enumerate(tmp):
+            d = np.load(fn)
+            next_tmp = f"{fn}.emb.npz"
+            np.savez(next_tmp, x=d["x"], offset=d["offset"], events=d["events"], texts=d["texts"],
+                     sources=d["sources"], hours=d["hours"], emb=emb[idx == i].astype(np.float16),
+                     times=times[idx == i])
+            os.replace(next_tmp, fn)
+    except BaseException:
+        # Uma falha no meio não deixa shard temporário: a próxima execução começa do zero.
+        for fn in tmp:
+            for leftover in (fn, f"{fn}.emb.npz"):
+                try:
+                    os.remove(leftover)
+                except OSError:
+                    pass
+        raise
     paths = []
-    for i, p in enumerate(parts):
-        fn = path("work", f"stream_{split}_{i}.npz")
-        a, b = starts[i], starts[i] + len(p)
-        ev = [e for e in events if a <= int(round(e[1] * SR)) < b]
-        tx = [t for e, t in zip(events, texts) if a <= int(round(e[1] * SR)) < b]
-        src = [(max(s, a / SR), min(e, b / SR), name)
-               for s, e, name in sources if min(e, b / SR) > max(s, a / SR)]
-        np.savez(fn, x=p, offset=a, events=json.dumps(ev), texts=json.dumps(tx),
-                 sources=json.dumps(src), hours=hours)
-        paths.append(fn)
-    shards = load_audio_shards(paths)
-    emb, times = stream_embeddings_shards(shards)
-    del shards  # solta os memmaps antes de trocar os arquivos
-    # Cada quadro mora no shard que contém o fim do seu áudio; a série juntada fica na ordem do tempo.
-    idx = np.searchsorted(np.array(starts), times * SR, side="right") - 1
-    idx = np.clip(idx, 0, len(parts) - 1)
-    for i, fn in enumerate(paths):
-        d = np.load(fn)
-        tmp = f"{fn}.tmp{os.getpid()}.npz"  # np.savez não acrescenta .npz se já terminar assim
-        np.savez(tmp, x=d["x"], offset=d["offset"], events=d["events"], texts=d["texts"], sources=d["sources"],
-                 hours=d["hours"], emb=emb[idx == i].astype(np.float16), times=times[idx == i])
-        os.replace(tmp, fn)  # novo inode: um memmap antigo continua válido até ser coletado
+    for i, fn in enumerate(tmp):
+        dst = path("work", names[i])
+        os.replace(fn, dst)
+        paths.append(dst)
+    # O manifesto é o último arquivo trocado: antes dele, o conjunto não existe para o leitor.
+    man = stream_manifest_path(split)
+    mtmp = f"{man}.tmp{os.getpid()}"
+    with open(mtmp, "w", encoding="utf-8") as f:
+        json.dump(names, f, ensure_ascii=False)
+    os.replace(mtmp, man)
     return paths
 
 
