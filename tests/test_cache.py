@@ -686,6 +686,9 @@ def test_hash_exige_a_lista_inteira_que_o_report_publicou(monkeypatch, tmp_path)
             json.dump(nomes[:2], f)  # lista truncada: os dois shards citados têm o hash do report
         assert ww.cache_verify(kind, origem), (kind, "lista truncada")
         with open(man, "w", encoding="utf-8") as f:
+            json.dump(nomes[::-1], f)  # os mesmos três shards, cada um com o hash do report, em outra ordem
+        assert ww.cache_verify(kind, origem), (kind, "outra ordem")
+        with open(man, "w", encoding="utf-8") as f:
             f.write(com_manifesto)
         assert ww.cache_verify(kind, origem) == []
 
