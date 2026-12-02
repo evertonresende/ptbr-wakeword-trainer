@@ -795,8 +795,9 @@ def speech_files(role, small):
 def sentences(role):
     sub = {"train": "train", "val": "dev", "test": "test"}[role]
     rows = [l.split("\t")[2] for l in open(path("data", "fleurs", f"{sub}.tsv"), encoding="utf-8")]
-    # a palavra numa frase "comum" viraria negativo: fora (palavra real pode aparecer no FLEURS)
-    return sorted({r for r in rows if 10 < len(r) < 110 and SPOKEN not in r.lower()})
+    # a palavra numa frase "comum" viraria negativo: fora (palavra real pode aparecer no FLEURS).
+    # O mesmo filtro dos transcritos: as duas formas Unicode da palavra saem.
+    return sorted({r for r in rows if 10 < len(r) < 110 and not _has_word(r)})
 
 
 # ---------------------------------------------------------------- gen (TTS)

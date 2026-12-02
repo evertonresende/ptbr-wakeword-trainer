@@ -1134,6 +1134,27 @@ def test_palavra_em_nfc_e_nfd_sao_filtradas_nas_quatro_combinacoes(monkeypatch, 
         assert {"dev_1.wav", "test_1.wav"} <= usados, caso  # o controle: sem a palavra, entra
 
 
+def test_frase_tts_com_a_palavra_em_nfc_e_nfd_fica_fora_nos_tres_papeis(monkeypatch, tmp_path):
+    # As frases comuns do TTS também são negativos sujeitos ao filtro da palavra (protocolo). A
+    # palavra e a frase em formas Unicode opostas têm que sair em train, val e test; uma frase
+    # sem a palavra continua elegível. Comparar o texto cru deixava passar o par NFC/NFD.
+    formas = {"nfc": unicodedata.normalize("NFC", "pão"), "nfd": unicodedata.normalize("NFD", "pão")}
+    assert formas["nfc"] != formas["nfd"]
+    for i, (da_palavra, da_frase) in enumerate((a, b) for a in formas for b in formas):
+        base = str(tmp_path / f"c{i}")
+        monkeypatch.setattr(ww, "SPOKEN", formas[da_palavra])
+        for papel, sub in (("train", "train"), ("val", "dev"), ("test", "test")):
+            _tsv(os.path.join(base, "data", "fleurs", f"{sub}.tsv"),
+                 [("0", f"{sub}_0.wav", f"uma frase longa com {formas[da_frase]} no meio"),
+                  ("1", f"{sub}_1.wav", f"uma frase longa sem a palavra em {sub}")])
+        with _Root(base):
+            for papel in ("train", "val", "test"):
+                sub = {"train": "train", "val": "dev", "test": "test"}[papel]
+                frases = [f.strip() for f in ww.sentences(papel)]  # a última coluna traz o fim de linha
+                caso = (papel, da_palavra, da_frase)
+                assert frases == [f"uma frase longa sem a palavra em {sub}"], caso
+
+
 def test_layout_v1_do_mls_recupera_os_transcritos_do_arquivo(tmp_path):
     # A v1 extraía só o áudio do MLS, então a árvore pode ter `audio/` e nenhum
     # `transcripts.txt`. `data` recupera os transcritos do próprio .tar.gz antes de montar o
