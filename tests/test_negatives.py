@@ -570,6 +570,123 @@ def test_falha_durante_a_publicacao_e_nova_execucao(tmp_path):
         assert len(ww.load_stream("val")["times"]) > 0
 
 
+def _sha_de(paths):
+    return {p: ww.sha256_file(p) for p in paths}
+
+
+def _ganchos(monkeypatch, split, fotografia):
+    """Tira `fotografia()` dentro da passada de embedding e logo antes de o manifesto ser trocado."""
+    real = os.replace
+
+    def emb(shards, **kw):
+        fotografia("embedding")
+        return _emb_ok(shards)
+
+    def replace(src, dst):
+        if str(dst).endswith(".json"):
+            fotografia("manifesto")
+        return real(src, dst)
+    monkeypatch.setattr(ww.os, "replace", replace)
+    return emb
+
+
+def test_primeira_publicacao_nao_expoe_nada_antes_do_manifesto(monkeypatch, tmp_path):
+    base = str(tmp_path)
+    vistos = []
+
+    def foto(onde):
+        try:
+            ww.load_stream("val")
+            lido = True
+        except FileNotFoundError:
+            lido = False
+        try:
+            ww.stream_shard_path("val", 0)
+            caminho = True
+        except FileNotFoundError:
+            caminho = False
+        vistos.append((onde, ww.stream_shard_files("val"), lido, caminho))
+    emb = _ganchos(monkeypatch, "val", foto)
+    paths = _publica(monkeypatch, base, "val", np.zeros(50 * ww.SR, np.int16), emb=emb)
+    assert [v[0] for v in vistos] == ["embedding", "manifesto"]
+    assert all(v[1:] == ([], False, False) for v in vistos), vistos
+    assert ww.stream_shard_files("val") == paths and len(paths) == 3
+
+
+def test_republicacao_nao_expoe_shard_novo_pelo_manifesto_antigo(monkeypatch, tmp_path):
+    base = str(tmp_path)
+    a = _publica(monkeypatch, base, "val", np.full(50 * ww.SR, 1, np.int16))
+    hashes, horas = _sha_de(a), ww.load_stream("val")["hours"]
+    vistos = []
+
+    def foto(onde):
+        vistos.append((ww.stream_shard_files("val") == a, _sha_de(a) == hashes,
+                       ww.load_stream("val")["hours"] == horas))
+    emb = _ganchos(monkeypatch, "val", foto)
+    b = _publica(monkeypatch, base, "val", np.full(70 * ww.SR, 2, np.int16), emb=emb)
+    assert len(vistos) == 2 and all(all(v) for v in vistos), vistos  # o antigo, intacto, até a troca
+    assert not set(a) & set(b)  # nomes exclusivos de cada geração
+    assert ww.stream_shard_files("val") == b
+    assert not [p for p in a if os.path.exists(p)]  # a geração velha sai depois da troca
+
+
+def test_falha_na_troca_do_manifesto_deixa_o_cache_antigo_intacto(monkeypatch, tmp_path):
+    base = str(tmp_path)
+    a = _publica(monkeypatch, base, "val", np.full(50 * ww.SR, 1, np.int16))
+    hashes = _sha_de(a)
+    real = os.replace
+
+    def replace(src, dst):
+        if str(dst).endswith(".json"):
+            raise OSError("falha de propósito na troca do manifesto")
+        return real(src, dst)
+    monkeypatch.setattr(ww.os, "replace", replace)
+    with pytest.raises(OSError):
+        _publica(monkeypatch, base, "val", np.full(70 * ww.SR, 2, np.int16))
+    assert ww.stream_shard_files("val") == a and _sha_de(a) == hashes
+    assert sorted(os.listdir(os.path.join(base, "work"))) == sorted(
+        [os.path.basename(p) for p in a] + ["stream_val.json"])  # nenhum arquivo da tentativa
+
+
+def test_cache_de_nomes_numerados_segue_legivel_e_sobrevive_a_falha(monkeypatch, tmp_path):
+    # O cache da rodada anterior usa `stream_<split>_<i>.npz` e um manifesto que os nomeia.
+    base = str(tmp_path)
+    novo = _publica(monkeypatch, base, "val", np.full(50 * ww.SR, 1, np.int16))
+    work = os.path.join(base, "work")
+    antigos = []
+    for i, p in enumerate(novo):
+        dst = os.path.join(work, f"stream_val_{i}.npz")
+        os.replace(p, dst)
+        antigos.append(dst)
+    with open(os.path.join(work, "stream_val.json"), "w", encoding="utf-8") as f:
+        json.dump([os.path.basename(p) for p in antigos], f)
+    assert ww.stream_shard_files("val") == antigos
+    assert len(ww.load_stream("val")["times"]) > 0
+    hashes = _sha_de(antigos)
+
+    def falha(shards, **kw):
+        raise RuntimeError("falha de propósito")
+    with pytest.raises(RuntimeError):
+        _publica(monkeypatch, base, "val", np.zeros(70 * ww.SR, np.int16), emb=falha)
+    assert ww.stream_shard_files("val") == antigos and _sha_de(antigos) == hashes
+
+
+def test_sobras_de_outra_execucao_saem_na_proxima_publicacao(monkeypatch, tmp_path):
+    # Um temporário com o PID de uma execução morta nunca é reutilizado: o nome dele não bate
+    # com o da execução seguinte. A publicação limpa as sobras do split, e só dele.
+    base = str(tmp_path)
+    work = os.path.join(base, "work")
+    os.makedirs(work)
+    sobras = ["stream_val_0.tmp99999.npz", "stream_val_0.tmp99999.npz.emb.npz", "stream_val_0.npz",
+              "stream_val_deadbeef_0.npz", "stream_val.json.tmp99999"]
+    alheios = ["stream_test_0.npz", "stream_test_deadbeef_0.npz", "stream_test.npz", "clips_pos_val.npz"]
+    for nome in sobras + alheios:
+        open(os.path.join(work, nome), "wb").write(b"x")
+    paths = _publica(monkeypatch, base, "val", np.zeros(50 * ww.SR, np.int16))
+    resto = set(os.listdir(work))
+    assert resto == {os.path.basename(p) for p in paths} | {"stream_val.json"} | set(alheios)
+
+
 def test_cache_v1_sem_manifesto_continua_legivel(tmp_path):
     # O cache v1 é um arquivo só, `stream_<split>.npz`, sem manifesto: segue valendo.
     base = str(tmp_path)
@@ -1177,12 +1294,12 @@ class _NetFalsa:
 SHARD_S = 20  # shards de 20 s nos testes de avaliação: o stream de 50 s fica em 3 shards
 
 
-def _publica(monkeypatch, base, split, x, events=(), texts=(), sources=()):
+def _publica(monkeypatch, base, split, x, events=(), texts=(), sources=(), shard_s=SHARD_S, emb=None):
     """Publica um stream pelo `write_stream_shards` de verdade; só o embedding é falso."""
     os.makedirs(os.path.join(base, "work"), exist_ok=True)
     monkeypatch.setattr(ww, "ROOT", base)
-    monkeypatch.setattr(ww, "stream_shard_seconds", lambda small: SHARD_S * ww.SR)
-    monkeypatch.setattr(ww, "stream_embeddings_shards", _emb_ok)
+    monkeypatch.setattr(ww, "stream_shard_seconds", lambda small: shard_s * ww.SR)
+    monkeypatch.setattr(ww, "stream_embeddings_shards", emb or _emb_ok)
     return ww.write_stream_shards(split, x, list(events), list(texts), list(sources), True)
 
 
@@ -1438,24 +1555,47 @@ def test_fleurs_speakers_so_conta_quando_o_tsv_traz_a_coluna(tmp_path):
 
 
 # ---------------------------------------------------------------- export
-def test_sample_le_o_shard_0_do_stream(tmp_path):
-    src = os.path.join(str(tmp_path), "work", "stream_test_0.npz")
+def _sample_audio():
     rng = np.random.default_rng(0)
-    dur = 120.0
-    x = (rng.standard_normal(int(dur * ww.SR)) * 1000).astype(np.int16)
+    return (rng.standard_normal(120 * ww.SR) * 1000).astype(np.int16)
+
+
+def _sample_eventos(voz):
     ev = [("pos", float(t), float(t) + 1.0) for t in (5, 15, 25, 35, 45)]
     ev += [("neg", float(t), float(t) + 1.0) for t in (60, 70, 80, 90, 100)]
-    os.makedirs(os.path.dirname(src), exist_ok=True)
-    np.savez(src, x=x, events=json.dumps(ev), hours=dur / 3600)
-    antigo = ww.ROOT
-    ww.ROOT = str(tmp_path)
-    try:
-        dst = os.path.join(str(tmp_path), "check.wav")
-        usadas = ex.sample(dst)
-        assert len(usadas) >= 10
-        assert sf.info(dst).samplerate == 16000
-    finally:
-        ww.ROOT = antigo
+    return [e + (voz,) for e in ev] if voz else ev
+
+
+@pytest.mark.parametrize("formato", ["v1", "v2"])
+def test_sample_le_o_shard_0_do_stream(monkeypatch, tmp_path, formato):
+    base = str(tmp_path)
+    x = _sample_audio()
+    if formato == "v2":
+        _publica(monkeypatch, base, "test", x, events=_sample_eventos("voz"), texts=["t"] * 10,
+                 shard_s=200)  # um shard só: o shard 0 é o stream
+    else:
+        _publica_v1(base, "test", x, events=_sample_eventos(None))
+    monkeypatch.setattr(ww, "ROOT", base)
+    dst = os.path.join(base, "check.wav")
+    usadas = ex.sample(dst)
+    assert len(usadas) >= 10
+    assert sf.info(dst).samplerate == 16000
+
+
+def test_sample_nao_le_um_shard_sem_manifesto(monkeypatch, tmp_path):
+    # Uma publicação interrompida deixa shards soltos. Sem o manifesto eles não são o stream, e
+    # o `sample` não pode tomar o primeiro deles por shard 0; só o cache v1 (um arquivo) vale.
+    base = str(tmp_path)
+    work = os.path.join(base, "work")
+    os.makedirs(work)
+    for nome in ("stream_test_0.npz", "stream_test_0_abc_0.npz"):
+        np.savez(os.path.join(work, nome), x=_sample_audio(), offset=0,
+                 events=json.dumps(_sample_eventos("voz")), hours=1.0)
+    monkeypatch.setattr(ww, "ROOT", base)
+    with pytest.raises(FileNotFoundError):
+        ww.stream_shard_path("test", 0)
+    with pytest.raises(FileNotFoundError):
+        ex.sample(os.path.join(base, "check.wav"))
 
 
 # ---------------------------------------------------------------- docs
