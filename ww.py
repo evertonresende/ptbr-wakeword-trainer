@@ -14,7 +14,9 @@ que o treino nunca ouviu. A nota final é por streaming, como no celular: blocos
 """
 import argparse
 import bisect
+import collections
 import glob
+import itertools
 import json
 import multiprocessing as mp
 import os
@@ -1312,17 +1314,12 @@ def _stream_chunk(job):
     return _stream_chunk_with(job, lambda seg: features(ncpu=1)._get_embeddings(seg))
 
 
-def _stream_jobs(n, chunk, warm, phase, span, limit=None):
+def _stream_jobs(n, chunk, warm, phase, span):
     """Os lotes da passada inteira, entregues sob demanda (o `phase` é pulado uma vez).
 
-    É um gerador: nenhum lote é lido antes de o executor pedi-lo. Com `limit`, para depois de
-    tantos lotes, que é o que o caminho paralelo usa para não montar a lista inteira.
+    É um gerador: nenhum lote é lido antes de quem o consome pedi-lo.
     """
-    k = 0
     for s in range(0, n, chunk):
-        if limit is not None and k >= limit:
-            return
-        k += 1
         a = max(0, s - warm)
         yield (span(phase + a, phase + min(s + chunk, n)), a, s)
 
@@ -1347,17 +1344,24 @@ def stream_embeddings(F, x, chunk=120 * SR, warm=4 * SR, phase=160,
         # 6 processos de 120 s estouraram 8 GB, por isso menos processos aqui.
         # processo novo por pedaço: o processo que fica vai juntando memória (medido 1,85 GB cada)
         with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn"), max_tasks_per_child=1) as ex:
-            parts = list(ex.map(_stream_chunk, _jobs_batches(n, chunk, warm, phase, lambda a, b: x[a:b])))
+            jobs = _stream_jobs(n, chunk, warm, phase, lambda a, b: x[a:b])
+            parts = list(_map_window(ex, _stream_chunk, jobs, 2 * workers))
     return np.concatenate([e for e, _ in parts]), (np.concatenate([t for _, t in parts]) + phase) / SR
 
 
-def _jobs_batches(n, chunk, warm, phase, span, batch=4):
-    """O gerador de lotes entregue ao executor em blocos pequenos, nunca a lista inteira.
+def _map_window(ex, fn, jobs, window):
+    """`ex.map` com no máximo `window` jobs submetidos de cada vez; os resultados saem em ordem.
 
-    O executor consome cada bloco antes de o gerador produzir o próximo, então o áudio de no
-    máximo `batch` lotes fica em trânsito de cada vez.
+    O `map` do executor submete todos os jobs antes do primeiro resultado, e cada job carrega o
+    áudio do seu lote. Aqui um job novo só é pedido ao gerador quando um resultado é consumido,
+    então o áudio em trânsito fica limitado à janela, e não ao stream inteiro.
     """
-    return _em_blocos(_stream_jobs(n, chunk, warm, phase, span), batch=batch)
+    jobs = iter(jobs)
+    pend = collections.deque(ex.submit(fn, j) for j in itertools.islice(jobs, window))
+    while pend:
+        res = pend.popleft().result()
+        pend.extend(ex.submit(fn, j) for j in itertools.islice(jobs, 1))
+        yield res
 
 
 def stream_embeddings_shards(shards, chunk=120 * SR, warm=4 * SR, phase=160,
@@ -1372,7 +1376,8 @@ def stream_embeddings_shards(shards, chunk=120 * SR, warm=4 * SR, phase=160,
         parts = [_stream_chunk_with(j, emb) for j in _stream_jobs(n, chunk, warm, phase, span)]
     else:
         with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn"), max_tasks_per_child=1) as ex:
-            parts = list(ex.map(_stream_chunk, _jobs_batches(n, chunk, warm, phase, span)))
+            parts = list(_map_window(ex, _stream_chunk, _stream_jobs(n, chunk, warm, phase, span),
+                                     2 * workers))
     return np.concatenate([e for e, _ in parts]), (np.concatenate([t for _, t in parts]) + phase) / SR
 
 
@@ -1412,13 +1417,13 @@ def model_scores_par(x, onnx_fn, seg=1800 * SR, warm=12 * SR, workers=WORKERS, s
     """model_scores em pedaços paralelos; cada um começa `warm` antes (os buffers do Model guardam ~10 s)."""
     from concurrent.futures import ProcessPoolExecutor
     assert seg % FRAME == 0 and warm % FRAME == 0
-    jobs = [(x[max(0, s - warm): s + seg], onnx_fn, (s - max(0, s - warm)) // FRAME, scorer)
-            for s in range(0, len(x), seg)]
+    jobs = ((x[max(0, s - warm): s + seg], onnx_fn, (s - max(0, s - warm)) // FRAME, scorer)
+            for s in range(0, len(x), seg))
     if workers <= 1 or scorer is not None:
         sc = np.concatenate([_model_job(j) for j in jobs])
     else:
         with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn")) as ex:
-            sc = np.concatenate(list(ex.map(_model_job, jobs)))
+            sc = np.concatenate(list(_map_window(ex, _model_job, jobs, 2 * workers)))
     return sc, (np.arange(len(sc)) + 1) * FRAME / SR
 
 
@@ -1434,8 +1439,8 @@ def model_scores_shards(shards, onnx_fn, seg=1800 * SR, warm=12 * SR, workers=WO
                         read=None):
     """A passada do `Model` lendo cada lote dos shards, com os mesmos grids da passada inteira.
 
-    Os lotes saem de um gerador: só o áudio de um lote (e o de `_em_blocos` no caminho
-    paralelo) fica em memória por vez, em vez da lista inteira de lotes de áudio.
+    Os lotes saem de um gerador: só o áudio de um lote (no caminho paralelo, o de uma janela
+    de `2 * workers` lotes) fica em memória por vez, em vez da lista inteira de lotes de áudio.
     """
     from concurrent.futures import ProcessPoolExecutor
     assert seg % FRAME == 0 and warm % FRAME == 0
@@ -1444,17 +1449,8 @@ def model_scores_shards(shards, onnx_fn, seg=1800 * SR, warm=12 * SR, workers=WO
         sc = np.concatenate([_model_job(j) for j in jobs])
     else:
         with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn")) as ex:
-            sc = np.concatenate(list(ex.map(_model_job, _em_blocos(jobs))))
+            sc = np.concatenate(list(_map_window(ex, _model_job, jobs, 2 * workers)))
     return sc, (np.arange(len(sc)) + 1) * FRAME / SR
-
-
-def _em_blocos(it, batch=4):
-    """Entrega qualquer gerador de lotes ao executor em blocos pequenos, nunca como lista."""
-    while True:
-        bloco = [j for _, j in zip(range(batch), it)]
-        if not bloco:
-            return
-        yield from bloco
 
 
 def triggers(sc, times, thr, refractory=1.0, patience=1):

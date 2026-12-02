@@ -17,6 +17,7 @@ import tempfile
 import unicodedata
 
 import numpy as np
+import pytest
 import soundfile as sf
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -721,14 +722,101 @@ def test_leitura_de_um_lote_nao_abre_os_outros_shards(tmp_path):
     assert abertos == ["s0.npz"]
 
 
-def test_lotes_em_transito_ficam_limitados(tmp_path):
-    # Os lotes são entregues sob demanda: o gerador nunca vira lista dos lotes todos.
-    n = int(4000 * ww.SR)  # 4.000 s de stream: muitos lotes de 120 s
-    span = lambda a, b: np.zeros(b - a, np.int16)
-    jobs = ww._stream_jobs(n - 160, 120 * ww.SR, 4 * ww.SR, 160, span)
-    assert not isinstance(jobs, list) and not isinstance(jobs, tuple)
-    kb = ww._stream_jobs(n - 160, 120 * ww.SR, 4 * ww.SR, 160, span, limit=2)
-    assert len(list(kb)) == 2  # o caminho paralelo não enxerga mais que isso de cada vez
+class _FuturoFalso:
+    def __init__(self, ex, valor):
+        self.ex, self.valor = ex, valor
+
+    def result(self):
+        self.ex.consumidos += 1
+        return self.valor
+
+
+class _ExecutorFalso:
+    """Conta quantos jobs estão submetidos e ainda não consumidos, no pico.
+
+    O `map` é ansioso como o de verdade: submete todos os jobs antes de devolver o primeiro
+    resultado. Os jobs não rodam; cada um devolve um resultado mínimo do tipo certo.
+    """
+    ultimo = None
+
+    def __init__(self, *a, **kw):
+        self.enviados = self.consumidos = self.pico = 0
+
+    def __enter__(self):
+        _ExecutorFalso.ultimo = self
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def submit(self, fn, *args):
+        self.enviados += 1
+        self.pico = max(self.pico, self.enviados - self.consumidos)
+        if fn is ww._stream_chunk:
+            return _FuturoFalso(self, (np.zeros((1, 96), np.float32), np.zeros(1)))
+        return _FuturoFalso(self, np.zeros(1, np.float32))
+
+    def map(self, fn, *its):
+        fs = [self.submit(fn, *a) for a in zip(*its)]
+        return (f.result() for f in fs)
+
+
+class _AudioFalso:
+    """Um áudio de `n` amostras que não ocupa memória: qualquer fatia vira 1 amostra."""
+
+    def __init__(self, n):
+        self.n = n
+
+    def __len__(self):
+        return self.n
+
+    def __getitem__(self, key):
+        return np.zeros(1, np.int16)
+
+
+def _shards_falsos(n):
+    return [{"path": "x", "n": n // 2, "offset": 0}, {"path": "x", "n": n - n // 2, "offset": n // 2}]
+
+
+def _le_nada(path_, key, a, b):
+    return np.zeros(1, np.int16)
+
+
+@pytest.mark.parametrize("caminho", ["model_shards", "model_par", "emb_shards", "emb_array"])
+def test_executor_recebe_uma_janela_de_lotes_e_nao_todos(monkeypatch, caminho):
+    # Os quatro caminhos paralelos têm 8 lotes. Um executor que recebe todos de uma vez (o `map`
+    # submete a lista inteira antes do primeiro resultado) enche a memória de lotes de áudio:
+    # os lotes têm que entrar aos poucos, um novo a cada resultado consumido.
+    import concurrent.futures
+    monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", _ExecutorFalso)
+    workers = 3
+    if caminho == "model_shards":
+        n = 8 * 1800 * ww.SR
+        sc, _ = ww.model_scores_shards(_shards_falsos(n), "x", workers=workers, read=_le_nada)
+        assert len(sc) == 8
+    elif caminho == "model_par":
+        sc, _ = ww.model_scores_par(_AudioFalso(8 * 1800 * ww.SR), "x", workers=workers)
+        assert len(sc) == 8
+    elif caminho == "emb_shards":
+        n = 8 * 120 * ww.SR + 160
+        emb, _ = ww.stream_embeddings_shards(_shards_falsos(n), workers=workers, read=_le_nada)
+        assert len(emb) == 8
+    else:
+        n = 8 * 120 * ww.SR + 160
+        emb, _ = ww.stream_embeddings(None, _AudioFalso(n), workers=workers)
+        assert len(emb) == 8
+    ex = _ExecutorFalso.ultimo
+    assert ex.enviados == 8 and ex.consumidos == 8  # nenhum lote foi perdido
+    assert ex.pico <= 2 * workers, ex.pico  # e nunca mais que uma janela em trânsito
+
+
+def test_janela_devolve_os_resultados_na_ordem_com_o_executor_de_verdade():
+    # O mesmo contrato do `ex.map`: ordem dos jobs, qualquer que seja a ordem de chegada.
+    import operator
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(max_workers=2, mp_context=ww.mp.get_context("spawn")) as ex:
+        assert list(ww._map_window(ex, operator.neg, iter(range(7)), 3)) == [-i for i in range(7)]
+        assert list(ww._map_window(ex, operator.neg, iter([]), 3)) == []
 
 
 def test_leitor_preguicoso_le_intervalos_e_recusa_passo(tmp_path):
