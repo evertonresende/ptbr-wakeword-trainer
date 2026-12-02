@@ -197,6 +197,12 @@ def shares(n, k):
     return [base + (1 if i < extra else 0) for i in range(k)]
 
 
+def part_n(n, split, part):
+    """Quantas falas a parte `gen --part i/k` gera para um total de `n` no split."""
+    cotas = shares(n, len(speakers(split)))
+    return sum(cotas[j] for j in range(len(cotas)) if j % part[1] == part[0])
+
+
 def synth_all(split, texts, n, rng, engines):
     """n falas espalhadas pelos falantes do split, cada um com a sua cota, com velocidade e entonação variadas."""
     from piper import SynthesisConfig
@@ -299,8 +305,8 @@ def cmd_gen(small):
         for kind, texts, n in zip(kinds, (POS_TEXTS, HARD_NEG_TEXTS, sentences(split)), (npos, nneg, nsent)):
             fn = path("work", f"clips_{kind}_{split}.npz")
             if PART:
-                if not [s for k, s in enumerate(speakers(split)) if k % PART[1] == PART[0]]:
-                    continue  # nenhum falante deste split cai nesta parte
+                if part_n(n, split, PART) == 0:
+                    continue  # esta parte não tem cota nenhuma: um npz vazio não tem fala pra salvar
                 fn = fn[:-4] + f".p{PART[0]}of{PART[1]}.npz"
             if os.path.exists(fn):
                 p("já existe", fn)

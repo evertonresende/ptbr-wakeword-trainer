@@ -259,6 +259,14 @@ def test_score_stream_recusa_exposicao_nao_positiva():
     raise AssertionError("aceitou exposição de escuta zero")
 
 
+def test_parte_do_gen_sem_cota_nenhuma_e_pulada():
+    # 2 falas para 5 vozes: as cotas são [1, 1, 0, 0, 0]. A parte 2/3 não recebe nada e tem
+    # que ser pulada, em vez de tentar salvar um npz vazio (np.concatenate de lista vazia).
+    assert ww.part_n(2, "test", (2, 3)) == 0
+    assert ww.part_n(2, "test", (0, 3)) == 1
+    assert ww.part_n(600, "test", (2, 3)) == 120
+
+
 if __name__ == "__main__":
     for nome, fn in list(globals().items()):
         if nome.startswith("test_"):
