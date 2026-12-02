@@ -717,6 +717,28 @@ def test_wwhead_nao_treina_copia_a_cabeca_e_confere_o_report(tmp_path):
         assert "eval" not in etapas(base2), chave
 
 
+def test_extracao_que_falha_sozinha_termina_em_failed_antes_do_data(tmp_path):
+    # A lista dos membros e o .sha256 passam; só o `tar -xf` falha. Um tar por flag.
+    real = shutil.which("tar")
+    for flag, tar, arq in (("cache", "work.tar", {"stamp.json": b"{}", "clips_pos_val.npz": b"c"}),
+                           ("test_cache", "test.tar", {"clips_pos_test.npz": b"t", "stream_test.json": b"[]"})):
+        base, origem = str(tmp_path / f"run-{flag}"), str(tmp_path / f"origem-{flag}")
+        montar(base)
+        os.makedirs(origem)
+        fazer_tar(os.path.join(origem, tar), arq)
+        escrever(os.path.join(base, "bin", "tar"),
+                 "#!/usr/bin/env bash\ncase \" $* \" in *\" -xf \"*) echo 'a extração falhou' >&2; exit 2;; esac\n"
+                 "exec %s \"$@\"\n" % real)
+        r = rodar(base, **{flag: origem})
+        assert r.returncode != 0 and any("FAILED" in l for l in stages(base)), flag
+        assert not stages(base)[-1].endswith("ALLDONE") and "data" not in etapas(base), flag
+        # o controle: sem o stub o mesmo tar passa a lista, o .sha256 e a extração
+        base2 = str(tmp_path / f"run2-{flag}")
+        montar(base2)
+        rodar(base2, **{flag: origem})
+        assert "data" in etapas(base2), flag  # o `verify` do fim é que a recusaria, sem o report
+
+
 def test_falha_de_pack_ou_de_unpack_termina_em_failed(tmp_path):
     # pack: o tar falha
     base, destino = str(tmp_path / "run"), str(tmp_path / "save")
