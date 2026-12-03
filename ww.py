@@ -2013,6 +2013,99 @@ def cmd_real(folder):
         print(f"{os.path.basename(f)}: {len(triggers(sc, times, thr, patience=pat))} disparos (nota máx {sc.max():.2f}, {len(x) / SR:.0f}s)")
 
 
+# ---------------------------------------------------------------- bench e manifesto (T23)
+WARM = 26  # quadros até as janelas do mel e do embedding terem só áudio de verdade (o mesmo `WARM` do export_tflite.py)
+BENCH_S, BENCH_SMALL_S = 600, 300  # o áudio cronometrado; o shard do small tem 360 s
+
+
+def bench_seconds(small):
+    return BENCH_SMALL_S if small else BENCH_S
+
+
+def bench_audio(small, dev_only):
+    """Os `bench_seconds` s do começo do shard 0 do split final (teste; fixture no smoke; dev com `--dev-only`).
+
+    Shard mais curto que o pedido para com o nome dele: um bench mais curto não é o bench.
+    """
+    split = splits_for("eval", small, dev_only)[-1]
+    fn = stream_shard_path(split, 0)
+    n, need = _shard_header(fn, "x")[0][0], bench_seconds(small) * SR
+    if n < need:
+        sys.exit(f"bench: {os.path.basename(fn)} tem {n / SR:.1f} s, e o bench pede {bench_seconds(small)} s")
+    return _shard_read(fn, "x", 0, need)
+
+
+def time_blocks(x, onnx_fn):
+    """O tempo, em s, de cada `predict` de 80 ms do `openwakeword.Model`, com um núcleo só (`ncpu=1`)."""
+    from openwakeword.model import Model
+    m = Model(wakeword_models=[onnx_fn], inference_framework="onnx", ncpu=1)
+    out = []
+    for i in range(len(x) // FRAME):
+        blk = x[i * FRAME: (i + 1) * FRAME]
+        t0 = time.perf_counter()
+        m.predict(blk)
+        out.append(time.perf_counter() - t0)
+    return out
+
+
+def block_stats(times, warm=WARM):
+    """p50, p95, média (ms) e RTF (média ÷ 80 ms) dos tempos em s, sem os `warm` quadros do começo."""
+    t = np.asarray(times[warm:], np.float64) * 1000
+    if len(t) == 0:
+        sys.exit(f"bench: {len(times)} quadros não passam dos {warm} de aquecimento")
+    return {"blocks": len(t), "p50_ms": float(np.percentile(t, 50)), "p95_ms": float(np.percentile(t, 95)),
+            "mean_ms": float(t.mean()), "rtf": float(t.mean() / (1000 * FRAME / SR))}
+
+
+def head_params():
+    return sum(q.numel() for q in build_head().parameters())
+
+
+def _need(fn):
+    if not os.path.exists(fn):
+        sys.exit(f"falta {fn}")
+    return fn
+
+
+def write_manifest():
+    """`out/wake.json`: o que um runtime no estilo openWakeWord precisa para carregar a cabeça.
+
+    Os nomes são soltos porque o `save()` do run_all.sh copia os três ONNX para a mesma pasta.
+    """
+    rep = json.load(open(_need(path("out", "report.json")), encoding="utf-8"))
+    for k in ("threshold_from_val", "patience_from_val"):
+        if k not in rep:
+            sys.exit(f"{path('out', 'report.json')} não tem {k}")
+    files = {f"{NAME}.onnx": path("out", f"{NAME}.onnx"), "melspectrogram.onnx": path("models", "melspectrogram.onnx"),
+             "embedding_model.onnx": path("models", "embedding_model.onnx")}
+    sha = {name: sha256_file(_need(fn)) for name, fn in files.items()}
+    man = {"format": "openwakeword-onnx/1", "sample_rate": SR, "block_samples": FRAME, "head": f"{NAME}.onnx",
+           "melspec": "melspectrogram.onnx", "embedding": "embedding_model.onnx",
+           "threshold": rep["threshold_from_val"], "patience": rep["patience_from_val"], "warmup_blocks": WARM,
+           "phrase": POS_TEXTS[0], "sha256": sha}
+    with open(path("out", "wake.json"), "w", encoding="utf-8") as f:
+        json.dump(man, f, indent=1, ensure_ascii=False)
+
+
+def _model_sizes():
+    """Os bytes de cada arquivo que existe: a cabeça, os dois modelos de features em ONNX e os TFLite."""
+    cands = [path("out", f"{NAME}.onnx"), path("models", "melspectrogram.onnx"), path("models", "embedding_model.onnx"),
+             path("out", f"{NAME}_head.tflite"), path("models", "melspectrogram_1760.tflite"),
+             path("models", "embedding_model.tflite")]
+    return {os.path.basename(f): os.path.getsize(f) for f in cands if os.path.exists(f)}
+
+
+def cmd_bench(small):
+    write_manifest()  # antes de medir: um arquivo que falta para o run sem gastar o cronômetro
+    x = bench_audio(small, DEV_ONLY)
+    p(f"bench: {len(x) / SR:.0f} s, {len(x) // FRAME} quadros de 80 ms, 1 thread")
+    res = block_stats(time_blocks(x, path("out", f"{NAME}.onnx")))
+    res.update({"threads": 1, "head_params": head_params(), "bytes": _model_sizes()})
+    with open(path("out", "bench.json"), "w", encoding="utf-8") as f:
+        json.dump(res, f, indent=1)
+    p(f"bench: p50 {res['p50_ms']:.2f} ms, p95 {res['p95_ms']:.2f} ms, média {res['mean_ms']:.2f} ms, RTF {res['rtf']:.4f}")
+
+
 # ---------------------------------------------------------------- proveniência dos arquivos de work/
 PROV_FILE = "provenance.json"
 # as formas oficiais do teste: o fim do nome vem depois de `.` ou `_`, e `stream_testing.npz` fica de fora
@@ -2452,7 +2545,7 @@ def check_stamp(word, small, stamp=None):
 def main(argv=None):
     global PART, DEV_ONLY
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["data", "gen", "feats", "train", "eval", "all", "real", "drop", "cache"])
+    ap.add_argument("cmd", choices=["data", "gen", "feats", "train", "eval", "all", "real", "drop", "cache", "bench"])
     ap.add_argument("arg", nargs="?")
     ap.add_argument("rest", nargs="*")
     ap.add_argument("--small", action="store_true")
@@ -2477,7 +2570,8 @@ def main(argv=None):
         if c == "feats":
             cmd_feats(a.small, a.only.split(",") if a.only else None)
             continue
-        {"data": cmd_data, "gen": cmd_gen, "train": cmd_train, "eval": cmd_eval, "drop": cmd_drop}[c](a.small)
+        {"data": cmd_data, "gen": cmd_gen, "train": cmd_train, "eval": cmd_eval, "drop": cmd_drop,
+         "bench": cmd_bench}[c](a.small)
 
 
 if __name__ == "__main__":
