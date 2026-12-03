@@ -883,26 +883,53 @@ def download_data(small):
         os.makedirs(res, exist_ok=True)
         if not os.path.exists(os.path.join(res, f)):
             os.symlink(path("models", f), os.path.join(res, f))
+    download_sources(small)
+
+
+def _marked(src):
+    return os.path.exists(path("data", src, ".complete"))
+
+
+def _mark(src, lines):
+    """Grava `data/<src>/.complete` (a linha `url bytes sha256` de cada arquivo) e imprime as linhas."""
+    os.makedirs(path("data", src), exist_ok=True)
+    fn = path("data", src, ".complete")
+    with open(fn + ".tmp", "w", encoding="utf-8") as f:
+        f.write("".join(l + "\n" for l in lines))
+    os.replace(fn + ".tmp", fn)
+    for l in lines:
+        p("complete", src, l)
+
+
+def download_sources(small):
+    """Baixa as fontes de dados. A fonte conta como presente só com o marcador `.complete`.
+
+    O marcador só sai quando a extração termina; a árvore de um run morto no meio não o tem, e a
+    fonte é baixada de novo.
+    """
     for s in ("dev", "test", "train"):
         fetch(URLS["fleurs"].format(f=f"{s}.tsv"), path("data", "fleurs", f"{s}.tsv"))
-        if not glob.glob(path("data", "fleurs", s, "*.wav")):
-            untar_stream(URLS["fleurs"].format(f=f"audio/{s}.tar.gz"), path("data", "fleurs"),
-                         name=f"fleurs-{s}.tar.gz")
+    if not _marked("fleurs"):
+        _mark("fleurs", [untar_stream(URLS["fleurs"].format(f=f"audio/{s}.tar.gz"), path("data", "fleurs"),
+                                      name=f"fleurs-{s}.tar.gz") for s in ("dev", "test", "train")])
+    for s in ("dev", "test", "train"):
         p("fleurs", s, len(glob.glob(path("data", "fleurs", s, "*.wav"))))
     # O MLS entra também no small: o smoke tem que tocar os caminhos novos (T21).
-    if not glob.glob(path("data", "mls", "*", "test", "audio")):
-        untar_stream(URLS["mls"], path("data", "mls"),
-                     lambda n: n.endswith(".opus") or os.path.basename(n) == "transcripts.txt",
-                     name="mls.tar.gz")
+    if not _marked("mls"):
+        _mark("mls", [untar_stream(URLS["mls"], path("data", "mls"),
+                                   lambda n: n.endswith(".opus") or os.path.basename(n) == "transcripts.txt",
+                                   name="mls.tar.gz")])
     # Um layout extraído pela v1 tem o áudio e nenhum transcrito: recupera antes do split.
     ensure_mls_transcripts()
     # MUSAN: só música, ruído e as notas de licença. A fala do MUSAN nunca entra.
-    if not glob.glob(path("data", "musan", "**", "noise"), recursive=True):
-        untar_stream(URLS["musan"], path("data", "musan"), musan_member, name="musan.tar.gz")
+    if not _marked("musan"):
+        _mark("musan", [untar_stream(URLS["musan"], path("data", "musan"), musan_member, name="musan.tar.gz")])
     # LibriSpeech (inglês): sem espelho a execução segue, e o modo completo para no `cmd_data`.
-    if not small and not glob.glob(path("data", "libri", "LibriSpeech", "dev-clean", "*")):
-        untar_stream(URLS["libri"], path("data", "libri"), lambda n: n.endswith(".flac"),
-                     name="libri.tar.gz", required=False)
+    if not small and not _marked("libri"):
+        line = untar_stream(URLS["libri"], path("data", "libri"), lambda n: n.endswith(".flac"),
+                            name="libri.tar.gz", required=False)
+        if line:
+            _mark("libri", [line])
 
 
 def cmd_data(small):

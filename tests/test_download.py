@@ -216,3 +216,77 @@ def test_filtro_do_musan_vale_na_extracao_do_arquivo_em_disco(raiz):
     ww.untar_stream(URL_A, str(raiz / "data" / "musan"), ww.musan_member, name="m.tar.gz",
                     urlopen=_Servidor({URL_A: dados}))
     assert _lista(raiz / "data" / "musan") == ["musan/music/fma/music-0001.wav", "musan/noise/n-0001.wav"]
+
+
+# ---------------------------------------------------------------- F-03: marcador por fonte
+def _cobaia(monkeypatch, chamadas, falha_em=None):
+    """Troca o download real: cada chamada cria um arquivo e devolve a linha do marcador."""
+    def falso(urls, dest, keep=None, name=None, urlopen=None, required=True):
+        chamadas.append(name)
+        if name == falha_em:
+            raise SystemExit("falhou")
+        os.makedirs(dest, exist_ok=True)
+        open(os.path.join(dest, name + ".dado"), "w").close()
+        return f"u/{name} 10 {'0' * 64}"
+    monkeypatch.setattr(ww, "untar_stream", falso)
+    monkeypatch.setattr(ww, "fetch", lambda url, dest: None)
+    monkeypatch.setattr(ww, "ensure_mls_transcripts", lambda urlopen=None: [])
+
+
+def test_marcador_so_depois_de_toda_a_extracao_do_fleurs(raiz, monkeypatch):
+    chamadas = []
+    _cobaia(monkeypatch, chamadas, falha_em="fleurs-train.tar.gz")
+    with pytest.raises(SystemExit):
+        ww.download_sources(True)
+    assert chamadas == ["fleurs-dev.tar.gz", "fleurs-test.tar.gz", "fleurs-train.tar.gz"]
+    assert not os.path.exists(raiz / "data" / "fleurs" / ".complete")  # dois de três não contam
+
+
+def test_marcador_do_fleurs_tem_a_linha_de_cada_arquivo_e_vai_pro_log(raiz, monkeypatch, capsys):
+    _cobaia(monkeypatch, [])
+    ww.download_sources(True)
+    linhas = (raiz / "data" / "fleurs" / ".complete").read_text().splitlines()
+    assert len(linhas) == 3
+    assert [l.split()[0] for l in linhas] == [f"u/fleurs-{s}.tar.gz" for s in ("dev", "test", "train")]
+    saida = capsys.readouterr().out
+    assert all(f"complete fleurs {l}" in saida for l in linhas)
+
+
+def test_arvore_do_musan_com_noise_e_sem_marcador_baixa_de_novo(raiz, monkeypatch):
+    (raiz / "data" / "musan" / "musan" / "noise").mkdir(parents=True)  # a árvore parcial de um run morto
+    chamadas = []
+    _cobaia(monkeypatch, chamadas)
+    ww.download_sources(True)
+    assert "musan.tar.gz" in chamadas
+    assert (raiz / "data" / "musan" / ".complete").exists()
+
+
+def test_fonte_com_marcador_nao_e_baixada(raiz, monkeypatch):
+    for s in ("fleurs", "mls", "musan", "libri"):
+        (raiz / "data" / s).mkdir(parents=True)
+        (raiz / "data" / s / ".complete").write_text("u 1 " + "0" * 64 + "\n")
+    chamadas = []
+    _cobaia(monkeypatch, chamadas)
+    ww.download_sources(False)
+    assert chamadas == []
+
+
+def test_libri_fica_fora_do_small_e_a_falha_dele_nao_mata_o_download(raiz, monkeypatch):
+    chamadas = []
+    _cobaia(monkeypatch, chamadas)
+    ww.download_sources(True)
+    assert "libri.tar.gz" not in chamadas
+    chamadas.clear()
+    antigo = ww.untar_stream
+    monkeypatch.setattr(ww, "untar_stream",
+                        lambda urls, dest, keep=None, name=None, urlopen=None, required=True:
+                        None if name == "libri.tar.gz" else antigo(urls, dest, keep, name, urlopen, required))
+    ww.download_sources(False)  # sem marcador do libri e sem espelho: segue, sem marcador
+    assert not os.path.exists(raiz / "data" / "libri" / ".complete")
+
+
+def test_espelhos_do_musan_e_do_libri_sao_os_que_responderam():
+    # o `us.openslr.org` não respondeu ao HEAD e saiu das duas listas
+    for fonte in ("musan", "libri"):
+        assert len(ww.URLS[fonte]) == 3
+        assert not any("us.openslr.org" in u for u in ww.URLS[fonte])
