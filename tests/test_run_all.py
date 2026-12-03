@@ -1248,6 +1248,22 @@ def test_bench_que_falha_guarda_o_pack_do_fim_e_o_log_e_nao_publica_o_json(tmp_p
     assert "sample" not in [c[1] for c in todas_chamadas(base) if len(c) > 1]
 
 
+def test_bench_que_falha_guarda_no_pack_do_fim_os_streams_que_o_eval_publicou(tmp_path):
+    # Os streams nascem no eval (dev em train, teste em eval), não antes do run: só o pack do fim, que vem logo
+    # depois do eval e antes do bench, os leva para o cache. Mover o bench para antes dele perde o teste.
+    base, destino = str(tmp_path / "run"), str(tmp_path / "save")
+    montar(base)
+    montar_artefatos(base)
+    escrever_work(base, {"stamp.json": b"{}"})
+    dev, teste = stream_falso("val"), stream_falso("test")
+    linhas = "".join(f"printf '%s' '{d.decode()}' > work/{n}\n" for n, d in {**dev, **teste}.items())
+    escrever(os.path.join(base, "bin", "depois_eval"), "#!/usr/bin/env bash\n" + linhas)
+    r = rodar(base, save=destino, fail="ww.py bench")
+    assert r.returncode != 0 and any("FAILED" in l for l in stages(base))
+    assert set(dev) <= set(membros(os.path.join(destino, "work.tar")))
+    assert set(teste) <= set(membros(os.path.join(destino, "test.tar")))
+
+
 def test_sample_pega_o_fixture_no_smoke_e_some_no_dev_only(tmp_path):
     esperado = {(True, False): True, (True, True): True, (False, True): False, (False, False): False}
     for i, ((small, dev), com_flag) in enumerate(esperado.items()):
