@@ -1617,12 +1617,12 @@ The text is ready to send as it is.
     ```
   - `threshold` and `patience` come from `report.json` (`threshold_from_val`, `patience_from_val`); `warmup_blocks` is `WARM` (`export_tflite.py:30`); `phrase` is the first positive of the word file. The file names are bare, because `save()` copies all four files flat into `$WW_SAVE`.
 - **Acceptance:**
-  - [ ] The manifest test (tiny fake files and a fake `report.json`): every key is there, each sha256 matches its file, and the threshold and patience equal `report.json`. A missing `report.json` or a missing file stops with its name.
-  - [ ] A test checks that `warmup_blocks` equals `export_tflite.WARM`, so the two cannot drift.
-  - [ ] On a fixed list of block times, the stats function gives the expected p50, p95, mean and RTF.
-  - [ ] The bench length is 600 s without `--small` and 300 s with it, each tested on its own, and a shard shorter than the length stops with its name.
-  - [ ] `run_all.sh` calls `bench` after `eval` and before `sample`, and `save()` copies `out/wake.json` and `out/bench.json` (stub test).
-  - [ ] `.venv/bin/python -m pytest -q` is green, and CI is green after the push.
+  - [x] The manifest test (tiny fake files and a fake `report.json`): every key is there, each sha256 matches its file, and the threshold and patience equal `report.json`. A missing `report.json` or a missing file stops with its name.
+  - [x] A test checks that `warmup_blocks` equals `export_tflite.WARM`, so the two cannot drift.
+  - [x] On a fixed list of block times, the stats function gives the expected p50, p95, mean and RTF.
+  - [x] The bench length is 600 s without `--small` and 300 s with it, each tested on its own, and a shard shorter than the length stops with its name.
+  - [x] `run_all.sh` calls `bench` after `eval` and before `sample`, and `save()` copies `out/wake.json` and `out/bench.json` (stub test).
+  - [x] `.venv/bin/python -m pytest -q` is green, and CI is green after the push. (2026-12-03: the re-check of round 1 approved `ac6473b`, with 262 passed in both orders at each commit; it was pushed that day, and `tests.yml` run `47070526585` concluded `success` on that SHA. Not run: the timing loop and `head_params` with the real `openwakeword` and torch; their first measurement is T24's smoke.)
   - The timing loop and `head_params` run first in T24's smoke: they need `openwakeword` and torch, which the light CI does not install.
 - **Not in scope:** int8 quantization; timing the TFLite files; uploading the head anywhere (AGENTS.md).
 - **Test command:** `.venv/bin/python -m pytest -q tests/test_bench.py tests/test_run_all.py`
