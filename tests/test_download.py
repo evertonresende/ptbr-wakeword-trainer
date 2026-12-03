@@ -120,6 +120,32 @@ def test_corte_unico_retoma_com_o_range_certo(raiz):
     assert not os.listdir(raiz / "data" / "_dl")  # o arquivo baixado foi apagado
 
 
+def test_parcial_maior_que_o_total_gravado_recomeca_do_zero(raiz):
+    # um Range além do fim dá 416 em toda tentativa e em todo espelho: tem que pedir o arquivo inteiro
+    dados = _arquivo()
+    dl = raiz / "data" / "_dl"
+    dl.mkdir(parents=True)
+    (dl / "m.tar.gz.part").write_bytes(b"x" * (len(dados) + 10))
+    (dl / "m.tar.gz.part.len").write_text(str(len(dados)))
+    srv = _Servidor({URL_A: dados})
+    linha = ww.untar_stream(URL_A, str(raiz / "data" / "musan"), name="m.tar.gz", urlopen=srv)
+    assert srv.pedidos == [(URL_A, None)]
+    assert linha.endswith(hashlib.sha256(dados).hexdigest())
+
+
+def test_total_do_content_range_diferente_do_gravado_recomeca_do_zero(raiz):
+    # o servidor responde 206 de um arquivo que ficou maior ou menor: não se junta com o parcial
+    dados = _arquivo()
+    dl = raiz / "data" / "_dl"
+    dl.mkdir(parents=True)
+    (dl / "m.tar.gz.part").write_bytes(dados[:500])
+    (dl / "m.tar.gz.part.len").write_text(str(len(dados) + 1000))
+    srv = _Servidor({URL_A: dados})
+    linha = ww.untar_stream(URL_A, str(raiz / "data" / "musan"), name="m.tar.gz", urlopen=srv)
+    assert srv.pedidos == [(URL_A, "bytes=500-"), (URL_A, None)]
+    assert linha.endswith(hashlib.sha256(dados).hexdigest())
+
+
 def test_corte_mudo_do_servidor_tambem_retoma(raiz):
     # o servidor fecha a conexão sem erro: o tamanho final é que acusa o corte
     dados = _arquivo()
@@ -314,6 +340,14 @@ def test_arvore_do_musan_com_noise_e_sem_marcador_baixa_de_novo(raiz, monkeypatc
     ww.download_sources(True)
     assert "musan.tar.gz" in chamadas
     assert (raiz / "data" / "musan" / ".complete").exists()
+
+
+def test_marcador_do_musan_so_depois_da_extracao_e_do_libri_idem(raiz, monkeypatch):
+    for falha, fonte in (("musan.tar.gz", "musan"), ("libri.tar.gz", "libri")):
+        _cobaia(monkeypatch, [], falha_em=falha)
+        with pytest.raises(SystemExit):
+            ww.download_sources(False)
+        assert not os.path.exists(raiz / "data" / fonte / ".complete")
 
 
 def test_fonte_com_marcador_nao_e_baixada(raiz, monkeypatch):
