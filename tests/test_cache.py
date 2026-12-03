@@ -687,6 +687,8 @@ def test_gate_recusa_shard_base_a_mais_no_tar_mesmo_com_os_citados_certos(tmp_pa
             "shard numerado da rodada antiga": f"stream_{split}_7.npz",
             "embeddings de um shard": f"{nomes[0]}.emb.npz",
             "arquivo único v1 ao lado do manifesto": f"stream_{split}.npz",
+            # um split que as etapas não leem: sem a união dos splits do próprio tar, entraria sem conferência
+            "shard base de outro split": "stream_train_aaaaaaaaaaaa_0.npz",
         }
         for caso, nome in extras.items():
             _grava_tar(tar, dict(arq, **{nome: b"a mais"}))
