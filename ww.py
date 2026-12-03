@@ -15,6 +15,7 @@ que o treino nunca ouviu. A nota final é por streaming, como no celular: blocos
 import argparse
 import bisect
 import collections
+import errno
 import glob
 import hashlib
 import http.client
@@ -235,6 +236,13 @@ def _extract(arc, dest, keep, every=60):
                 last = now
 
 
+def _disco_cheio(e, arc):
+    """Disco cheio não é erro de rede: outro espelho ou outra tentativa só gasta mais disco e rede."""
+    if getattr(e, "errno", None) == errno.ENOSPC:
+        raise SystemExit(f"BLOQUEIO: disco cheio em {os.path.dirname(arc)}; o arquivo baixado fica "
+                         "para a próxima execução")
+
+
 def untar_stream(urls, dest, keep=lambda name: True, name=None, urlopen=None, required=True):
     """Baixa o arquivo (com retomada), extrai o que `keep` guarda e apaga o arquivo.
 
@@ -255,12 +263,14 @@ def untar_stream(urls, dest, keep=lambda name: True, name=None, urlopen=None, re
                     n, sha = download(url, arc, urlopen)
                 break
             except _NET as e:
+                _disco_cheio(e, arc)
                 p("download falhou", url, repr(e))
         else:
             continue
         try:
             _extract(arc, dest, keep)
         except _NET as e:
+            _disco_cheio(e, arc)
             p("extração falhou", url, repr(e))
             os.remove(arc)  # um arquivo inteiro e estragado não melhora na segunda leitura
             continue

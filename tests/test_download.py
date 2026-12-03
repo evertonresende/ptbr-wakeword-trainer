@@ -5,6 +5,7 @@ sintéticos e pequenos.
 
 Roda com `.venv/bin/python -m pytest -q tests/test_download.py`.
 """
+import errno
 import hashlib
 import io
 import os
@@ -202,6 +203,32 @@ def test_arquivo_curto_nao_e_extraido_e_o_proximo_espelho_e_tentado(raiz, monkey
     urls = [u for u, _ in srv.pedidos]
     assert urls[0] == URL_A and urls[-1] == URL_B and URL_A in urls[:-1]
     assert len(_lista(raiz / "data" / "musan")) == 40
+
+
+def test_disco_cheio_na_extracao_para_e_guarda_o_arquivo(raiz, monkeypatch):
+    dados = _arquivo()
+    srv = _Servidor({URL_A: dados, URL_B: dados})
+
+    def cheio(arc, dest, keep):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(ww, "_extract", cheio)
+    with pytest.raises(SystemExit) as e:
+        ww.untar_stream([URL_A, URL_B], str(raiz / "data" / "musan"), name="m.tar.gz", urlopen=srv)
+    assert "disco cheio" in str(e.value)
+    assert [u for u, _ in srv.pedidos] == [URL_A]  # não baixa de novo do outro espelho
+    assert (raiz / "data" / "_dl" / "m.tar.gz").stat().st_size == len(dados)  # e não joga fora as 11 GB
+
+
+def test_disco_cheio_no_download_para_sem_tentar_de_novo(raiz, monkeypatch):
+    chamadas = []
+
+    def cheio(url, dest, urlopen=None):
+        chamadas.append(url)
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(ww, "download", cheio)
+    with pytest.raises(SystemExit) as e:
+        ww.untar_stream([URL_A, URL_B], str(raiz / "data" / "musan"), name="m.tar.gz")
+    assert "disco cheio" in str(e.value) and chamadas == [URL_A]
 
 
 def test_todos_os_espelhos_falhando_termina_com_systemexit(raiz):
