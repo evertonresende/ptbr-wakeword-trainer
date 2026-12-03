@@ -95,8 +95,13 @@ class _Servidor:
         return _Resposta(corpo, 206 if ini else 200, h, limite=limite, erro=self.erro)
 
 
+ESPERAS = []  # as pausas entre tentativas, sem dormir de verdade
+
+
 def _raiz(tmp_path, monkeypatch):
     monkeypatch.setattr(ww, "ROOT", str(tmp_path))
+    ESPERAS.clear()
+    monkeypatch.setattr(ww.time, "sleep", ESPERAS.append)
     return tmp_path
 
 
@@ -203,6 +208,14 @@ def test_arquivo_curto_nao_e_extraido_e_o_proximo_espelho_e_tentado(raiz, monkey
     urls = [u for u, _ in srv.pedidos]
     assert urls[0] == URL_A and urls[-1] == URL_B and URL_A in urls[:-1]
     assert len(_lista(raiz / "data" / "musan")) == 40
+
+
+def test_pausa_entre_as_tentativas_do_mesmo_espelho(raiz):
+    # queda curta de DNS não pode gastar as tentativas no mesmo segundo
+    srv = _Servidor({})
+    with pytest.raises(SystemExit):
+        ww.untar_stream([URL_A, URL_B], str(raiz / "data" / "musan"), name="m.tar.gz", urlopen=srv)
+    assert ESPERAS == [10, 20, 10, 20]  # nada depois da última tentativa de cada espelho
 
 
 def test_disco_cheio_na_extracao_para_e_guarda_o_arquivo(raiz, monkeypatch):

@@ -254,7 +254,7 @@ def untar_stream(urls, dest, keep=lambda name: True, name=None, urlopen=None, re
     name = name or os.path.basename(urls[0])
     arc = os.path.join(os.path.dirname(dest), "_dl", name)
     for url in urls:
-        for _ in range(DL_TRIES):
+        for i in range(DL_TRIES):
             try:
                 if os.path.exists(arc):  # a extração anterior morreu: o arquivo já está inteiro
                     n, sha = os.path.getsize(arc), _sha256(arc)
@@ -265,6 +265,8 @@ def untar_stream(urls, dest, keep=lambda name: True, name=None, urlopen=None, re
             except _NET as e:
                 _disco_cheio(e, arc)
                 p("download falhou", url, repr(e))
+                if i < DL_TRIES - 1:
+                    time.sleep(min(60, 10 * (i + 1)))  # queda curta de rede não gasta todas as tentativas no mesmo segundo
         else:
             continue
         try:
