@@ -1373,7 +1373,7 @@ T29 clean-chain check: any time; its Colab part needs the owner's approval
 | 5 | T28 | no |
 | any time | T29 | yes (it shares no file with T20–T28 until its report) |
 
-**Smokes.** One `WW_SMALL=1` run before each new code path reaches a full run: in T24 (the code of T20–T23), in T25 (R1, R2 and the cache restore) and in T26 (cloning). Each runs the final evaluation path on its fixture, never on the test (protocol). Each is about 0.3 h ‡ (T06's smoke took 15.7 min †, but on none of the v2 paths), except T24's, about 0.5 h ‡, because small mode then downloads MLS and MUSAN too (T21). Each smoke checks that it touched its new paths; a smoke that skips them counts as failed. `WW_TEST_CACHE` (T22) needs R0's test cache, which no smoke makes, so it first runs in T27, and so does `WW_HEAD`, which only T27 uses; T22's stub tests cover both, and their two hash checks (T22) run first in T27, before it scores anything; the `WW_CACHE` check runs from T25's smoke on.
+**Smokes.** One `WW_SMALL=1` run before each new code path reaches a full run: in T24 (the code of T20–T23), in T25 (R1, R2 and the cache restore) and in T26 (cloning). Each runs the final evaluation path on its fixture, never on the test (protocol). Each is about 0.3 h ‡ (T06's smoke took 15.7 min †, but on none of the v2 paths), except T24's S2, about 0.7–0.8 h ‡, because it also restores the downloaded data from the Drive (T24). Each smoke checks that it touched its new paths; a smoke that skips them counts as failed. `WW_TEST_CACHE` (T22) needs R0's test cache, which no smoke makes, so it first runs in T27, and so does `WW_HEAD`, which only T27 uses; T22's stub tests cover both, and their two hash checks (T22) run first in T27, before it scores anything; the `WW_CACHE` check runs from T25's smoke on.
 
 **Not run.** At this commit no v2 code exists and no v2 path has run: every v2 number below is a plan, and every v2 path stays `not run` until its task records the run.
 
@@ -1389,7 +1389,7 @@ T29 clean-chain check: any time; its Colab part needs the owner's approval
 | T21 | Dev and test negative streams | none | T20 | 5 h | — |
 | T22 | `work/` caches, dev-only runs, smoke fixture, chosen head | none | T21 | 4 h | — |
 | T23 | `ww.py bench` and `out/wake.json` | none | T22 | 3 h | — |
-| T24 | R0: v1 recipe under the v2 protocol, test #1 | GPU | T20–T23 | 1 h | ≈ 6.8 h (smoke 0.5 h ‡; run ≈ 6.3 h: 5.6 h †, 0.7 h ‡) |
+| T24 | R0: v1 recipe under the v2 protocol, test #1 | GPU | T20–T23 | 1 h + 3.5 h prep ‡ (F-02, F-03, F-T25a, P-01) | ≈ 8.4–9.8 h of T4 (S1 1.52 h [run]; S2 0.68–0.83 h ‡; R0 6.18–7.47 h ‡), + ≈ 2.2–2.6 h ‡ of CPU runtime counted apart (T24) |
 | T25 | R1 more negatives, then R2 hard-negative mining | GPU | T24 | 3 h | ≈ 5.8 h ‡ (smoke 0.3 h ‡, runs 5.5 h ‡; R1's 4 h is provisional, T25) |
 | T26 | R3: more timbres by voice cloning | GPU, DONO | T25, D3, O1, D4 block 2 | 4 h | ≈ 6.0 h ‡ (smoke 0.3 h ‡, R3 5.7 h ‡) |
 | T27 | Final: best dev recipe, test #2, export, bench | GPU, DONO | T25, T26 (done or skipped), D4 block 2 | 1 h | ≈ 2.1 h (1.4 h †, 0.7 h ‡; + 0.5 h ‡ if R3 won) |
@@ -1398,7 +1398,7 @@ T29 clean-chain check: any time; its Colab part needs the owner's approval
 
 - Colab is a T4 GPU runtime, the type every v1 run used. Its bottleneck is the CPU: `feats` took 2h00m42s in T07.
 - † = derived from a rate that v1 measured; each task shows how. ‡ = an assumption: a Colab one is replaced by the task's first smoke or run that measures it; the local hours are all the planner's assumptions (‡).
-- Totals: local ≈ 29 h ‡ (+3 h ‡ for T29). Colab ≈ 21.2 h of T4 = T24 6.8 + T25 5.8 + T26 6.0 + T27 2.6 (its 2.1 h plus 0.5 h ‡ of test clones, if R3 won); ≈ 14.7 h without T26 (6.8 + 5.8 + 2.1); +0.5 h ‡ for T29. Block 1 (T24 + T25) ≈ 12.6 h, with R1's 4 h ‡ provisional: T25 re-estimates it before R1. The ‡ parts add up to ≈ 14.2 h (T24 1.2, T25 5.8, T26 6.0, T27 1.2), so if every ‡ doubles, the Colab total is about 35 h. The Common Voice supplementary streams (T26) are not in these totals: they cost about 3 min † per dev stream hour and 6 min † per test stream hour (T24's rates), and T26 sets their hours.
+- Totals: local ≈ 32.5 h ‡ (29 h plus 3.5 h of T24 prep ‡; +3 h ‡ for T29). Colab ≈ 22.8–24.2 h of T4 = T24 8.4–9.8 (S1's 1.52 h [run] included, T24) + T25 5.8 + T26 6.0 + T27 2.6 (its 2.1 h plus 0.5 h ‡ of test clones, if R3 won); ≈ 16.3–17.7 h without T26 (8.4–9.8 + 5.8 + 2.1); +0.5 h ‡ for T29. T24 also uses ≈ 2.2–2.6 h ‡ of CPU runtime (block D), counted apart from the T4 hours. Block 1 (T24 + T25) ≈ 14.2–15.6 h ‡ against the ≈ 13 h approved in D4, with R1's 4 h ‡ provisional: T25 re-estimates it before R1 (step 3), and over the approved hours R1 waits for the owner. Before F-01 the ‡ parts added up to ≈ 14.2 h (T24 1.2, T25 5.8, T26 6.0, T27 1.2), and the "every ‡ doubles" estimate of about 35 h came from that sum; it was not redone for the new T24 rows (not run). The Common Voice supplementary streams (T26) are not in these totals: they cost about 3 min † per dev stream hour and 6 min † per test stream hour (T24's rates), and T26 sets their hours.
 - Local hours count the runner's work only, not the wait for Colab or reviews.
 
 ---
@@ -1633,31 +1633,149 @@ The text is ready to send as it is.
 
 - **Goal:** the baseline under the frozen protocol, and the only test run before the final one.
 - **Files:** none in the repo during the run. The results go to `$WW_SAVE`; T28 commits the small text files.
-- **Steps for the runner** (as T06 and T07: a `git bundle` of `origin/main`, and no token in any log, cell output or `.git/config`):
-  1. `origin/main` has T20–T23 with green CI. Write down `git rev-parse origin/main`, bundle it, and check out the same SHA on the runtime.
-  2. Smoke: `WW_SMALL=1 WW_SAVE=<folder>/r0-smoke-<UTC date> bash colab/run_all.sh`. It must end in `ALLDONE`, and its `bench.json` must have `head_params` `213889`. Its `work/split.json` must have dev and test reader lists that are not empty; its `report.json` must have at least 2 shards for dev and for the fixture, a MUSAN row in each `fa_by_source`, the `fixture_*` keys, no `test` key, and a `head_sha256` equal to `sha256sum out/head.pt`; `ls work | grep -c _test` must print `0`; and its `feats.log` must have the per-source lines of the speech pass (T21). If not, the smoke did not touch the new paths, or it touched the test, and it counts as failed. A failure becomes an `F-xx` task (local test first), and then the smoke runs again. The smoke also writes down, in this task, the record layout of the MUSAN licence notes it found under `data/musan` (the separator and the column count of a record, empty columns counted; no line of a note is copied) and the `musan` entry of its `work/split.json` (`music_kept`, and `music_files`, the count of music files kept). T21 reads only three record layouts, so a note in any other layout leaves the per-file licence undetermined; then `music_kept` must be `false`, and the `musan` lists of `val` and `test` in `work/split.json` must hold noise files only. Not run: no real MUSAN note has been read yet.
+- **Labels in this task.** **[run]** = measured, and the run is named. **†** = from a v1 rate in this plan. **‡** = an assumption that no run has checked. Anything else that did not run is written as "not run".
+- **S1, the first smoke (F-01, 2026-12-03). It stopped, and the cause is a sizing mistake, not a bug.**
+  - **What ran:** `WW_SMALL=1 bash colab/run_all.sh` on a T4 standard runtime, created 09:42:16Z and deleted 11:13:24Z on 2026-12-03, so 1.52 h of T4 [run: S1's handover files: the operator's log, `memlog.txt`, `data.log` and `data_layout.txt`, kept outside the repo]. It stopped at the 1.5 h limit this task set, inside the `data` stage, while it read the MUSAN archive. `feats`, `train`, `eval` and the new paths did not run: **not run**.
+  - **Archive sizes** [run: HEAD requests from a local machine, not from the runtime, 2026-12-03 at 11:18Z and 11:36Z, and again for the third listed mirror and the `www` host later that day]:
+    - `musan.tar.gz` is 11,086,114,085 B and supports Range. The main host, the EU mirror and one more listed mirror return the same size. A `Range: bytes=0-0` request to the EU mirror returned 206.
+    - The second URL of the old MUSAN list did not answer a HEAD within 20 s, and it is not one of the three mirrors that the source page lists. The old LibriSpeech list had the same host.
+    - The MLS pt opus archive is 2,597,205,013 B and supports Range. LibriSpeech `dev-clean.tar.gz` is 337,926,286 B and supports Range; three hosts return the same size.
+  - **Progress at the stop** [run S1: the operator's log]: the MUSAN socket had received 10,126,622,392 B, which is 91.3 % of the archive. 959,491,693 B were still to come, about 9–12 more minutes at the last rates (1.3–1.75 MB/s) ‡.
+  - **Timeline** [derived from the disk-free column of `memlog.txt`, the `du` values in the pings and `data_layout.txt`]: FLEURS ended at 09:46:45 (`data.log`); MLS ended about 09:48–09:50; MUSAN started then. The disk fell 4.47 GB between about 09:50 and 10:06, which is the MUSAN music (`du` 4.6G). From 10:07 on the stream was reading the `speech` members, which `musan_member` skips. MUSAN ran for about 83–85 min and received 10.13 GB, an average of about 2.0 MB/s, and the rate swung between 0.08 and about 4.4 MB/s. The archive holds the music first, then the speech, then the noise, which starts after about 10 GB of the stream [derived].
+  - **Cause:** the source has one gzip archive, and gzip has no random access. To keep about 5.6 GB ‡ of music and noise, the run must read all 11.09 GB. This task priced that download at 0.3 h ‡; at S1's average rate it takes about 1.55 h ‡.
+  - **What the smoke showed in the code**, fixed before the next smoke: no progress line during MLS and MUSAN; a 60 s socket timeout that cannot catch a slow link; no resume (a cut stream raised `EOFError`, `zlib.error` or `tarfile.ReadError`, which `data` did not catch, and an `OSError` restarted the next mirror at byte 0); a half-extracted source that counted as done; and a mirror in the list that did not answer. The fixes are F-02 and F-03 below. Whether the second mirror answers from the runtime: not run.
+- **Local prep before the next smoke** (all done before the first push of this text; ‡ hours: 2 + 0.5 + 0.5 + 0.5 h):
+  - **F-02** (`e070944`): `ww.download` writes to `<dest>.part` with the total size recorded beside it, resumes with `Range` only when the server reports the same total, checks the final size against `Content-Length`, prints `dl <name> <got>/<total> GB <MB/s>` every 60 s and `sha256 <name> <hex> <bytes>`, then renames. `untar_stream` extracts from the local file with the same keep filters, then deletes it, and tries each mirror 3 times. FLEURS, MLS, MUSAN and LibriSpeech use it. The MUSAN and LibriSpeech lists keep the three hosts that answered with the right size.
+  - **F-03** (`0af1b56`): a source counts as present only with `data/<source>/.complete`, written after the whole extraction, with one `url bytes sha256` line per archive (FLEURS has three), and printed in `data.log`.
+  - **F-T25a** (`a926fd8`): in full mode `ww.py data` stops with BLOQUEIO when no LibriSpeech file is on disk, and `data.log` and `work/split.json` record `libri_files`. LibriSpeech feeds `feat_speech`, `feat_pos` and `feat_neg`, which R0 builds first and T25 and T27 inherit from R0's `work.tar`; R0 cannot be repeated once the test is read, so the check has to be in R0's code. Small mode is not affected. This moves the check from T25 to here.
+  - **P-01:** this text.
+  - `colab/run_all.sh` does not change: the restore, the snapshot and the copies are operator steps, and S1 showed that SIGTERM skips `save()`, so on a stop the operator copies the logs straight from the run folder, which needs no code.
+- **Where the data lives.** The owner's Drive, mounted by hand in the owner's browser (the owner's choice). `data/` goes there as one tar per source with a `.sha256` file, in `MyDrive/ww-v2/data/`: `data-fleurs.tar`, `data-mls.tar`, `data-musan.tar`, `data-libri.tar`. Runs never read file trees through the mount, only these tars.
+  - `data/` holds only the raw sources, and step 3 of the old text already kept it between the smoke and R0. `WW_CACHE` and `WW_TEST_CACHE` stay unset, so `run_info.txt` still says `cache: none` and `test_cache: none`.
+  - `WW_SAVE` stays on the runtime's local disk. `pack_work` runs `mkdir -p "$WW_SAVE" || return 1` and then `tar -cf "$WW_SAVE/…"`: with `WW_SAVE` on the mount, a lost mount would end R0 in FAILED hours into the run. With a local `WW_SAVE`, no Drive problem can fail the run. The operator copies files to the Drive at fixed points (below), each as `<name>.tmp` and then `mv`.
+  - Space on the Drive ‡: the four data tars about 12–13 GB (S1's `du -sh`: fleurs 3.2G, mls 2.6G, MUSAN music 4.6G; noise about 0.7 GB ‡; LibriSpeech about 0.34 GB [run: HEAD]); S2's save folder under 1 GB; R0's about 8–9 GB (`work.tar` 4–5 GB, `test.tar` 3–4 GB); each T25 save folder about 4–6 GB. T24 total about 22 GB, against 4,731 GB free [run: Drive API `about`, read-only, 2026-12-03].
+  - Not run: whether the mount survives after the browser tab closes; the Drive write and read rates; whether `drive.flush_and_unmount()` works from the operator's session; whether a runtime lives longer than 1.52 h. Block D measures all of them.
+- **Who creates the runtime.** Flow B first, flow A as the fallback. Block D is the test of both.
+  - **Flow B:** the owner creates the runtime in the browser, mounts the Drive, writes a marker file and closes the tab; the operator finds the runtime through the Colab API, checks the marker and attaches a session. The T4 clock starts only when the owner is ready.
+  - **Flow A:** the operator creates the runtime and writes the marker; the owner opens a notebook, connects it to that runtime (if the UI offers it), runs `!cat` on the marker, then mounts. The T4 clock runs while the operator waits for the owner.
+  - **Not proven:** that a runtime made in the browser shows up in the Colab API's list; that a session can attach to it; that the operator can delete a runtime the owner made. If the delete is refused, the owner deletes it (open a notebook connected to it, Runtime → "Disconnect and delete runtime").
+- **Owner steps (flow B), about 6 min ‡ each time, twice: once for block D (CPU) and once for S2 + R0 (T4 GPU, standard RAM).**
+  1. **[OWNER, ~3 min]** At the agreed time, open Colab in a browser signed in with the account that runs Colab. Click "New notebook". Runtime → Change runtime type: **CPU** for block D, **T4 GPU** with standard RAM for S2 + R0. Click Connect.
+  2. **[OWNER, ~2 min]** Run `from google.colab import drive; drive.mount('/content/drive')`. Choose the **same account** and allow access. Wait for "Mounted at /content/drive". (If another account signs in, the operator's Drive check finds nothing.)
+  3. **[OWNER, ~1 min]** Run `!echo <word> > owner_ready.txt`, with the word the operator sent, and reply "ready".
+  4. **[OWNER]** Close the tab. Do **not** click "Disconnect and delete runtime", and do not end the session.
+  - If the mount is lost during a run, the operator asks the owner to run `drive.mount('/content/drive', force_remount=True)` in the same notebook. The operator never remounts on its own.
+- **Rules for every block.**
+  - **Code:** the bundle of `origin/main` at the commit that has F-02, F-03, F-T25a and P-01, with green CI. Write down the SHA. Paths: `RUN` is the run folder on the runtime, `DRV` is `MyDrive/ww-v2` on the mount.
+  - **Secrets:** no token goes into any file or log.
+  - **Pings:** at least every 7 min with a short command (S1 stayed alive 1.52 h this way [run]). Each ping records the last line of `stage.txt` and of the current log, `MemAvailable`, free disk, whether the mount is there plus one line written to `DRV/ping.txt`, and the total CPU time of the run's processes from `/proc/<pid>/stat`.
+  - **Drive check:** through the Drive API, on the same account as the Colab account, each file's `size` and `sha256Checksum` equal the local size and the local `.sha256`. Poll every 2 min, for up to 60 min. The runtime is never deleted before it passes.
+  - **Handover folder** (outside the repo): text files only: `operator.txt` with the UTC time of each step, `stage.txt`, `run_info.txt`, the `*.log` files, `memlog.txt`, the Drive check table and the pings. No tar leaves the runtime except to the Drive.
+  - **Stop procedure:** a stack dump of the Python process, kill the process group, copy the logs, run the Drive check on what was copied, delete the runtime.
+- **Block D: data to the Drive, on a CPU runtime (also the attach and mount test).**
+  1. Owner steps, flow B, CPU. Find the runtime and attach. `cat owner_ready.txt` must print the word. Not listed after 15 min: try flow A once. Both flows fail: stop, delete anything the operator created, and return **BLOQUEIO C** (below).
+  2. Record whether the mount is there and when the tab was closed.
+  3. Upload the bundle, check out the SHA, run `bash colab/setup.sh > setup.log 2>&1`. Record `nproc`, RAM, free disk and `nvidia-smi` (no GPU expected). Peak local disk is about 45 GB ‡ (the archive, the tree, the snapshot and the mount cache). If less than 60 GB is free, delete each local snapshot tar as soon as it passes the Drive check; F-02 already deletes each archive after extraction.
+  4. `cd $RUN && nohup python ww.py data > data.log 2>&1 &`, in full mode (no `--small`).
+  5. After `dados ok`: the four `.complete` files have their lines; `libri_files` is above 0 in `work/split.json`; the split line says dev ≥ 12 h and test ≥ 24 h.
+  6. Snapshot, for each source: `tar -cf snap/data-<s>.tar -C $RUN data/<s>`, `sha256sum` into `data-<s>.tar.sha256`, `cp` the tar to `$DRV/data/data-<s>.tar.tmp` and `mv` it to the final name, copy the `.sha256` file too, and time the copy.
+  7. Drive check on the four tars. If the tab has been closed for less than 2 h, keep pinging until it reaches 2 h.
+  8. `drive.flush_and_unmount()` from the operator's session; record the result. Then delete the runtime, and the list of runtimes must be empty. If the delete is refused, ask the owner to delete it, and record that flow B also needs the owner at the end.
+  - **Acceptance for block D:**
+    - [ ] Flow B or flow A worked, and the record says which.
+    - [ ] The mount stayed up at every ping after the tab closed, for at least 2 h.
+    - [ ] The runtime stayed alive for the whole block.
+    - [ ] Either the delete worked and the list of runtimes was empty, or the owner's delete is recorded.
+    - [ ] `data.log` has progress lines, one `sha256` line per archive, four markers, `dados ok` and `libri_files` above 0.
+    - [ ] All four tars passed the Drive check.
+    - [ ] The record has the MUSAN download time and average rate, the Drive write rate (bytes ÷ seconds, from the `cp` start to the last checksum match), whether the flush worked, and the CPU runtime hours (**counted apart from the T4 hours**; see the hours below).
+  - **Stop rules for block D:**
+    - **Stalled:** no `dl` line for 5 min, or the same byte count for 10 min. Kill and restart the same command; F-02 resumes.
+    - **Too slow:** a 20-min average below 0.3 MB/s. Same restart, which opens a new connection.
+    - **Too many restarts:** after 3 restarts for one source, stop.
+    - **Too long:** the runtime has run more than 4 h (twice the estimate). Stop.
+    - **Mount lost:** no remount within 60 min. Stop.
+    - **BLOQUEIO from `ww.py data`** (floors, MUSAN slice, LibriSpeech): stop, and pass the message up unchanged.
+- **Block S2, then R0, in the same T4 runtime.**
+  1. Owner steps, flow B, **T4 GPU, standard RAM** (flow A instead if block D showed that flow B fails). Attach as in block D. `nvidia-smi` must show a T4. Record `nproc`: G0 uses the rates measured on this machine.
+  2. Upload the bundle and check out the SHA.
+  3. **Restore the data:** `cp` the four tars and their `.sha256` files from `$DRV/data/` to a local folder; `sha256sum -c` on each (any mismatch: stop); `tar -xf … -C $RUN`; check the four markers; time the restore.
+  4. **S2:** `WW_SMALL=1 WW_SAVE=<local>/r0-smoke-<UTC date>-2 nohup bash colab/run_all.sh > run.log 2>&1 &`, with every other `WW_*` variable and `GEN_PARTS` unset.
+  5. **S2 acceptance:** step 2 of the runner steps below, unchanged, plus: `data.log` downloaded nothing and has the four marker lines; `feats.log` has a per-source line for LibriSpeech; the MUSAN note layout and the `musan` entry of `split.json` are written down; the S2 save folder was copied to `$DRV/r0-smoke-<date>-2/` and passed the Drive check, without unmounting. If any of these fails, stop and open an `F-xx`; delete the runtime after the Drive check of what exists.
+  6. **G0:** project R0's hours from S2's measured rates, scaled to R0's amounts:
+
+     | Part | Projection |
+     |---|---|
+     | `gen` | S2's `gen` time × (R0 clips ÷ S2 clips), the counts from `COUNTS` and the gen logs |
+     | `feats`, speech pass | each source's `part_s` in `feats.log` × (R0 files of that source ÷ S2 files of it); R0's files are FLEURS train, 9,000 MLS and `libri_files` from block D |
+     | `feats`, other parts | each `feats <part>: … em Ns` line × (R0 items ÷ S2 items) |
+     | Streams | S2's stream-build minutes per stream hour (from the `HH:MM:SS` stamps in `train.log` and `eval.log`) × 37.1 h (12.47 h dev + 24.67 h test ‡) |
+     | `Model` pass | S2's minutes per stream hour × 24.67 h |
+     | Fixed parts | 0.06 h (setup and data) + 0.1 h (train) + 0.45 h (bench, sample, packs and the Drive copies) |
+
+     Start R0 only if both hold: the projection is at most 10 h, and 1.52 + this runtime's hours so far + the projection is at most 11.5 h. Otherwise stop, keep S2 on the Drive, delete the runtime and return a BLOQUEIO with the numbers. Rates from small mode include fixed start-up costs, so the projection comes out high; a G0 fail goes back to the plan's author first, not straight to the owner.
+  7. Old step 3: `rm -rf work out stage.txt *.log run_info.txt`. Keep `data/`, `voices/` and `models/`.
+  8. **R0:** `WW_SAVE=<local>/r0-<UTC date> nohup bash colab/run_all.sh > run.log 2>&1 &`, with `WW_SMALL`, `WW_DEV_ONLY`, `WW_WORD`, `WW_CACHE`, `WW_TEST_CACHE` and `WW_HEAD` unset.
+  9. **G1, at `gen`:** `data` took at most 0.25 h, and `libri_files` is above 0. Project R0 as the time so far + 6.1–7.4 h ‡. Over 10 h: stop; only about 0.1 h is lost.
+  10. **G2, when the `feats speech:` line appears:** if its seconds are more than 1.5 × 5,225 s (v1's real-speech part, T25), the projection may pass 10 h. Report it to the owner at once and **keep running unless told to stop**. From the end of `feats` on, slowness alone is never a reason to stop: finishing costs less than any rerun.
+  11. **When `stage.txt` shows `bench`:** copy `work.tar`, `test.tar` and their `.sha256` files to `$DRV/r0-<date>/` (`.tmp` first, then `mv`), and start the Drive check. Both tars are complete by then, because the pack after `eval` ends before `st bench`.
+  12. **At `ALLDONE`:** copy the rest of the save folder without overwriting; Drive check on every file; `drive.flush_and_unmount()`; delete the runtime.
+  - **Stop rules for S2 and R0** (they replace the 1.5 h limit and the 20-min "no new log line" rule):
+    - **Stuck:** all of these hold for 20 min: the stage log, `work/` and `out/` have not changed; the run's total CPU time grew by less than 60 s; GPU use was 0 % at 3 samples. Then a stack dump and stop. A slow run whose CPU time keeps growing is not stuck.
+    - **Gates:** G0, G1 and G2 above.
+    - **The test:** once `eval` starts, never rerun `train` or `eval`; any failure after `eval` starts is a BLOQUEIO. A runtime that dies before `eval`: rerun R0 only with the owner's yes (see the hours).
+    - **Owner not ready:** flow B, nothing runs and nothing is spent; flow A, wait at most 20 min, then delete the runtime.
+    - **Mount lost:** wait up to 60 min after `ALLDONE` for a remount, still pinging. If there is none, pull the small text files into the handover folder (the tars cannot come to a local machine: a download over 500 MB is not allowed there) and return a BLOQUEIO; the loss of `test.tar` goes to the owner. A copy that fails or a checksum that differs: copy again from the local file; after 3 failures, BLOQUEIO. A runtime that dies at `eval` or later: never rerun `train` or `eval`; BLOQUEIO with the logs. If `test.tar` had not passed the Drive check, T27 has no test cache and stops.
+  - **BLOQUEIO C** (only if block D shows it): neither flow attaches. Options: (1) a separate task for another save path, for example a Drive API upload session whose upload address alone goes to the runtime; it raises new trust and secret questions, so it goes to the owner before any code is written (recommended); (2) run T24 with no saved caches, which loses `work.tar` and `test.tar` for T25 and T27 and breaks the protocol.
+- **Steps for the runner** (as T06 and T07: a `git bundle` of `origin/main`, and no token in any log, cell output or `.git/config`). The old steps 2–4 are the blocks above: step 2 is S2, step 3 is block S2 step 7, and step 4 is R0.
+  1. `origin/main` has T20–T23, F-02, F-03, F-T25a and this text, with green CI. Write down `git rev-parse origin/main`, bundle it, and check out the same SHA on each runtime.
+  2. Smoke (S2): `WW_SMALL=1 WW_SAVE=<folder>/r0-smoke-<UTC date>-2 bash colab/run_all.sh`, as block S2 step 4. It must end in `ALLDONE`, and its `bench.json` must have `head_params` `213889`. Its `work/split.json` must have dev and test reader lists that are not empty; its `report.json` must have at least 2 shards for dev and for the fixture, a MUSAN row in each `fa_by_source`, the `fixture_*` keys, no `test` key, and a `head_sha256` equal to `sha256sum out/head.pt`; `ls work | grep -c _test` must print `0`; and its `feats.log` must have the per-source lines of the speech pass (T21). If not, the smoke did not touch the new paths, or it touched the test, and it counts as failed. A failure becomes an `F-xx` task (local test first), and then the smoke runs again. The smoke also writes down, in this task, the record layout of the MUSAN licence notes it found under `data/musan` (the separator and the column count of a record, empty columns counted; no line of a note is copied) and the `musan` entry of its `work/split.json` (`music_kept`, and `music_files`, the count of music files kept). T21 reads only three record layouts, so a note in any other layout leaves the per-file licence undetermined; then `music_kept` must be `false`, and the `musan` lists of `val` and `test` in `work/split.json` must hold noise files only. Not run: no real MUSAN note has been read yet.
   3. Run `rm -rf work out stage.txt *.log run_info.txt`. Keep `data/`, `voices/` and `models/`.
-  4. Full run: `WW_SAVE=<folder>/r0-<UTC date> nohup bash colab/run_all.sh > run.log 2>&1 &`, with `WW_WORD`, `WW_CACHE`, `WW_TEST_CACHE` and `WW_HEAD` unset and without `WW_DEV_ONLY`. Its `$WW_SAVE` keeps `work.tar` for T25 and `test.tar` for T27 (T22). A rerun of the smoke (step 2) or of this run uses a new folder, such as `r0-smoke-<UTC date>-2` or `r0-<UTC date>-2`: `run_all.sh` refuses a folder that already holds a publication (T22).
+  4. Full run: `WW_SAVE=<folder>/r0-<UTC date> nohup bash colab/run_all.sh > run.log 2>&1 &`, with `WW_WORD`, `WW_CACHE`, `WW_TEST_CACHE` and `WW_HEAD` unset and without `WW_DEV_ONLY`. Its `$WW_SAVE` keeps `work.tar` for T25 and `test.tar` for T27 (T22). A rerun of the smoke or of this run uses a new folder, such as `r0-smoke-<UTC date>-3` or `r0-<UTC date>-2`: `run_all.sh` refuses a folder that already holds a publication (T22).
 - **Acceptance:**
-  - [ ] The smoke and the full run end in `ALLDONE`.
+  - [ ] Block D passed its acceptance list above (or the record says why flow A or a fallback was used).
+  - [ ] The smoke (S2) and the full run end in `ALLDONE`.
   - [ ] `report.json` has dev and test, with the intervals, `recall_by_voice`, `fa_by_source`, the listening hours (dev ≥ 12, test ≥ 24), the speaker counts and `shards_sha256`. The test's `recall_by_voice` has exactly the five test voices, with `n` 120 each. Short of the hours: BLOQUEIO.
   - [ ] `run_info.txt`, `stage.txt`, `bench.json` and `wake.json` are saved. `run_info.txt` has the bundle's SHA, an empty `WW_SMALL`, `cache: none` and `test_cache: none`. `$WW_SAVE` has `work.tar` and `test.tar` with their sha256 files, and both sha256 values and the dev and test `shards_sha256` are written in this task.
+  - [ ] The sha256 of each of the four data tars, and `libri_files` from `work/split.json`, are written in this task.
+  - [ ] `work.tar` and `test.tar` passed the Drive check, and the Drive `sha256Checksum` of each is written in this task.
   - [ ] The R0 numbers are written in this task, with the command, the date and the machine.
   - [ ] From R0's `feats.log` (T21), the speech pass's MLS file count and MLS part, and its FLEURS train and LibriSpeech parts, are written in this task, for T25's re-estimate (T25, step 3).
+  - [ ] The T24 total is written: S1's 1.52 h + S2 + R0, from `stage.txt` and the runtime times, in T4 hours; the CPU runtime hours of block D are written apart.
   - [ ] Nothing was changed after the test numbers were seen.
-- **Not in scope:** tuning anything.
+- **Not in scope:** tuning anything; T4 high-memory runtimes (they are eligible, but their `nproc` and cost per hour are not run: measure both before T25's R1).
 - **Test command:** `tail -1 stage.txt`, `grep -E '^(commit|WW_SMALL|WW_DEV_ONLY|cache|test_cache)' run_info.txt`, `ls work | grep -c _test` (smoke only, expected `0`), and a read of the `report.json` keys named above.
-- **Colab T4:** ≈ 6.8 h, from the parts below. Each stream is at least its floor of listening hours (12.0 and 24.0 h, which the floors guarantee, protocol) plus the windows of its positives and hard negatives. The windows are assumed equal to v1's ‡ until R0 measures them: 0.4750 h of v1's validation stream and 0.6668 h of its test stream (`hours` − `listen_h` in `results/jabuti/report.json`: 3.7098 − 3.2348 and 8.4935 − 7.8267). So dev ≈ 12.47 h ‡ and test ≈ 24.67 h ‡, and each stream part below is a floor part † plus a window part ‡.
-  - smoke ≈ 0.5 h ‡ (T06's smoke took 15.7 min †, but small mode now downloads MLS and MUSAN too and runs every v2 path);
-  - setup and data ≈ 0.16 h † (T07's `stage.txt`: 39 s + 8m43s);
-  - MUSAN download and cut ≈ 0.3 h ‡;
-  - `gen` ≈ 0.49 h † (T07: 29m31s, for the same clip counts);
-  - `feats` ≈ 2.01 h † (T07: 2h00m42s, for the same file counts);
-  - training ≈ 0.1 h ‡ (T07: 1m31s † for the steps, the validations and the export, on a 3.71 h validation stream, `README.md:56`; the dev curves now read ≈ 12.47 h ‡);
-  - dev stream ≈ 0.62 h: 0.594 h † (12.0 h × 2.97 min per stream hour: T07 built and embedded the 3.71 h validation stream in 11m02s, `README.md:56`) + 0.024 h ‡ (0.4750 h of windows × 2.97 min);
-  - test stream ≈ 1.22 h: 1.188 h † (24.0 h × 2.97 min) + 0.033 h ‡ (0.6668 h × 2.97 min);
-  - `openwakeword.Model` pass ≈ 1.23 h: 1.196 h † (24.0 h × 2.99 min: 1521 s for 8.49 h in T07, `eval.log:4`) + 0.033 h ‡ (0.6668 h × 2.99 min);
-  - `bench`, `sample` and the three cache packs ≈ 0.2 h ‡.
+- **Colab T4 hours.** The ceilings: T24 at most 11.5 h of T4, and R0 at most 10 h. Plan A would download on the T4 clock; plan B (chosen) restores the data from the Drive.
+
+  | Row | A: downloads on the T4 clock | B: data from the Drive (chosen) | Origin |
+  |---|---|---|---|
+  | **S2:** create, bundle, launch | 0.05 | 0.05 | S1: 2 min 48 s [run] |
+  | Owner creates and mounts | 0.1 | 0.1 | ‡ |
+  | Restore four tars from the Drive | — | 0.15–0.3 | ‡, S2 measures it |
+  | setup | 0.0125 | 0.0125 | S1 `stage.txt`, 45 s [run] |
+  | FLEURS + voices + base models | 0.015 | 0 | S1 `data.log`, 54 s [run] |
+  | MLS | 0.03–0.06 | 0 | derived from S1's disk series |
+  | MUSAN download + extraction from the file | 1.55 + 0.1 | 0 | 11.09 GB at S1's ≈ 2.0 MB/s ‡ |
+  | split (small) | 0.02 | 0.02 | ‡ |
+  | `gen` → `sample` (small) | 0.3 | 0.3 | ‡ (T06's smoke took 15.7 min †, on v1 paths) |
+  | Copies + Drive checks | 0.15 | 0.05 | ‡ |
+  | **S2 subtotal** | **≈ 2.3** | **≈ 0.68–0.83** | |
+  | **R0** (same runtime): setup | 0.0125 | 0.0125 | S1 [run] |
+  | LibriSpeech download | 0.05 | 0 | 337.9 MB [run: HEAD] at ≈ 2 MB/s ‡ |
+  | split (full) | 0.05 | 0.05 | ‡ |
+  | `gen` / `feats` / `train` | 0.49 / 2.01 / 0.1 | same | † / † / ‡ (T07: 29m31s, 2h00m42s, 1m31s for the steps) |
+  | Dev / test stream | 0.62 / 1.22 | same | † + windows ‡: 12.0 h and 24.0 h × 2.97 min per stream hour, plus 0.4750 h and 0.6668 h of windows (v1's `report.json`) |
+  | `Model` pass | 1.23 | same | † + ‡: 24.0 h × 2.99 min (`eval.log:4`) plus 0.6668 h |
+  | bench, sample, 3 packs | 0.2 | same | ‡ |
+  | Copies after `ALLDONE` + Drive checks | 0.25 | same | ‡, block D measures the rate |
+  | **R0 subtotal** | **6.23–7.52** | **6.18–7.47** | the low end is the rows above; the high end uses 7.62 h for the earlier estimate of R0 with its 0.46 h of data rows replaced by these rows ‡ |
+  | **T24 = 1.52 + S2 + R0** | **≈ 10.1–11.4 h** | **≈ 8.4–9.8 h** | ceiling 11.5 h |
+  | CPU runtime (block D) | — | ≈ 2.2–2.6 h (at least 2 h with the tab closed) | ‡: the same download rows, plus LibriSpeech, the snapshot and the Drive copy |
+
+  - **Core count.** `WORKERS = min(os.cpu_count(), 6)`, so on 2 cores `feats` and the `Model` pass each run 2 processes, `embed_clips` gets `ncpu` 2, `GEN_PARTS` 3 starts 3 `gen` processes with 1 torch thread each, and `WW_STREAM_WORKERS` 3 starts 3 ONNX processes, which are more processes than cores. T07's `nproc` was not recorded; earlier T4 standard runtimes recorded 2 vCPUs, and S1 had 2. If T07 had more cores, the CPU rows (`feats` 2.01 h, the streams 1.84 h and `Model` 1.23 h, 5.08 h in total) are too low by a factor that no run gives. G0 and G2 catch this.
+  - **Plan A** fits only if MUSAN downloads at S1's average rate again: its margin is 0.1–1.4 h, and at half that rate T24 goes over the ceiling. **Plan B** leaves 1.7–3.1 h: enough to rerun S2 once (at most 0.83 h), **not** enough to rerun R0 (at least 6.2 h). A rerun of R0 makes T24 about 14.6–17.3 h in plan B, so it needs the owner's yes first, and the answer is asked before block D starts.
+  - **CPU runtime hours.** Block D's hours are a CPU runtime, not T4, and are recorded **apart from the T4 hours**. A new R0 run needs the owner's yes.
+  - **For T25 step 3:** block 1's T24 part is S1 + S2 + R0, in T4 hours (about 8.4–9.8 h ‡ in plan B). The CPU hours of block D do not count in it.
 - **Gate:** GPU (block 1, approved in D4)
 - **Depends on:** T20, T21, T22, T23
 
