@@ -787,6 +787,24 @@ def test_link_do_usuario_com_nome_publicado_continua_link_e_o_alvo_e_sobrescrito
         open(os.path.join(destino, "work.tar"), "rb").read())
 
 
+def test_link_do_usuario_para_nada_com_nome_publicado_continua_link_e_o_arquivo_nao_sai(tmp_path):
+    # O `cp -f` do save() não escreve através de um link para nada, e o `|| true` esconde o erro: o run termina
+    # bem sem o arquivo. O texto do README e do plano diz isso.
+    base, destino = str(tmp_path / "run"), str(tmp_path / "save")
+    montar(base)
+    montar_artefatos(base)
+    os.makedirs(destino)
+    alvos = {n: str(tmp_path / "nao-existe" / n) for n in ("report.json", "wake.json")}
+    for n, alvo in alvos.items():
+        os.symlink(alvo, os.path.join(destino, n))
+    r = rodar(base, save=destino)
+    assert r.returncode == 0, r.stderr
+    assert stages(base)[-1].endswith("ALLDONE")
+    for n, alvo in alvos.items():
+        assert os.path.islink(os.path.join(destino, n)) and os.readlink(os.path.join(destino, n)) == alvo, n
+        assert not os.path.exists(os.path.dirname(alvo)), n
+
+
 # ---------------------------------------------------------------- caches, dev-only, fixture, cabeça (T22)
 def etapas(base):
     # as etapas do ww.py, sem as consultas `cache ...` do próprio script
