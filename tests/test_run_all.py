@@ -762,6 +762,30 @@ def test_no_destino_so_muda_o_arquivo_do_usuario_com_nome_que_o_run_escreve(tmp_
         assert depois["report.json"] == (b"novo\n" if modo == "alldone" else b"meu relatorio"), modo
 
 
+def test_link_do_usuario_com_nome_publicado_continua_link_e_o_alvo_e_sobrescrito(tmp_path):
+    # O `cp -f` do save() escreve através de um link: o texto do README, do plano e do cabeçalho diz que o link
+    # continua link e que o arquivo para onde ele aponta é sobrescrito. O alvo fica fora do destino.
+    base, destino, fora = str(tmp_path / "run"), str(tmp_path / "save"), str(tmp_path / "fora")
+    montar(base)
+    montar_artefatos(base)
+    escrever_work(base, {"stamp.json": b"{}", "stream_test.npz": b"v1t"})  # com teste, o run faz o test.tar
+    os.makedirs(destino)
+    os.makedirs(fora)
+    nomes = ("report.json", "val_pick.json", "check.wav", "work.tar.sha256", "test.tar.sha256")
+    for n in nomes:
+        with open(os.path.join(fora, n), "wb") as f:
+            f.write(b"de fora " + n.encode())
+        os.symlink(os.path.join(fora, n), os.path.join(destino, n))
+    r = rodar(base, save=destino)
+    assert r.returncode == 0, r.stderr
+    for n in nomes:
+        assert os.path.islink(os.path.join(destino, n)), n
+        assert open(os.path.join(fora, n), "rb").read() != b"de fora " + n.encode(), n
+    assert open(os.path.join(fora, "report.json"), "rb").read() == b"novo\n"
+    assert open(os.path.join(fora, "work.tar.sha256"), "rb").read().split()[0].decode() == sha_de(
+        open(os.path.join(destino, "work.tar"), "rb").read())
+
+
 # ---------------------------------------------------------------- caches, dev-only, fixture, cabeça (T22)
 def etapas(base):
     # as etapas do ww.py, sem as consultas `cache ...` do próprio script

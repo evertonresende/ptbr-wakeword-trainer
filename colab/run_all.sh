@@ -7,11 +7,13 @@
 # WW_SAVE=<pasta> = copia para lá o que sobrevive ao runtime, no fim e também quando o run falha. Só o que o script
 #   registrou que este run escreveu (o log de cada etapa que começou e os arquivos de out/ de cada etapa que
 #   terminou bem), qualquer que seja a data dos arquivos. O destino é novo em cada run: se ele já tem a saída de uma
-#   publicação anterior (stage.txt, run_info.txt, work.tar ou test.tar), ou não é uma pasta, o run recusa. O script
-#   só muda um arquivo do usuário lá se este run escreve lá um arquivo de mesmo nome: substitui o arquivo (um log,
-#   report.json, head.pt, o ONNX, os models/*.onnx, o .sha256 de um tar), e um work.tar.tmp ou test.tar.tmp dele é
-#   sobrescrito e depois vira o tar ou é apagado. Com nome que este run não escreveu (o report.json depois de um
-#   eval que falha) ou com outro nome, o arquivo do usuário fica como está. Nunca pode ser a pasta de WW_CACHE,
+#   publicação anterior (stage.txt, run_info.txt, work.tar ou test.tar), ou o destino não é pasta, o run termina em
+#   FAILED antes de qualquer escrita. O script só muda um arquivo do usuário lá se este run escreve lá um arquivo de
+#   mesmo nome: substitui o arquivo (um log, report.json, val_pick.json, head.pt, o ONNX, check.wav, os
+#   models/*.onnx, work.tar.sha256, test.tar.sha256; um link do usuário com um destes nomes continua link, e o
+#   arquivo para onde ele aponta é sobrescrito), e um work.tar.tmp ou test.tar.tmp dele é sobrescrito e depois vira
+#   o tar ou é apagado. Com nome que este run não escreveu (o report.json depois de um eval que falha) ou com outro
+#   nome, o arquivo do usuário fica como está. Nunca pode ser a pasta de WW_CACHE,
 #   WW_TEST_CACHE ou WW_HEAD, e a pasta da execução também não pode ser qualquer destas, nem estar dentro de
 #   qualquer destas, nem ser o próprio WW_SAVE (recusa antes de qualquer escrita ou remoção).
 #   Também empacota work/ em $WW_SAVE/work.tar (depois do feats e do eval) e, na execução completa, os
