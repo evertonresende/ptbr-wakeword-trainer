@@ -50,6 +50,7 @@ if [ "$1" = "ww.py" ] && [ "$2" = "train" ]; then
   mkdir -p out; for f in head.pt val_pick.json jabuti.onnx; do novo "out/$f"; done
 fi
 if [ "$1" = "ww.py" ] && [ "$2" = "eval" ]; then mkdir -p out; novo out/report.json; fi
+if [ "$1" = "ww.py" ] && [ "$2" = "bench" ]; then mkdir -p out; novo out/wake.json; novo out/bench.json; fi
 if [ "$1" = "export_tflite.py" ] && [ "$2" = "sample" ]; then mkdir -p out; novo "$3"; fi
 # o teste que quer mexer em work/ depois de certa etapa põe bin/depois_<etapa>
 if [ "$1" = "ww.py" ] && [ -x "bin/depois_$2" ]; then "bin/depois_$2"; fi
@@ -195,7 +196,7 @@ def test_tudo_passa_termina_em_alldone(tmp_path):
     r = rodar(base)
     assert r.returncode == 0, r.stderr
     assert stages(base)[-1].endswith("ALLDONE")
-    assert [c[1] for c in chamadas(base)] == ["data", "gen", "gen", "gen", "feats", "train", "eval"]
+    assert [c[1] for c in chamadas(base)] == ["data", "gen", "gen", "gen", "feats", "train", "eval", "bench"]
 
 
 def test_um_gen_falha_para_a_cadeia(tmp_path):
@@ -896,7 +897,7 @@ def test_sem_flags_de_cache_o_run_info_so_ganha_as_linhas_none(tmp_path):
     linhas = run_info(base).splitlines()
     assert "cache: none" in linhas and "test_cache: none" in linhas and "WW_DEV_ONLY: " in linhas
     assert not [l for l in linhas if l.startswith(("cache_drop", "head:", "onnx:"))]
-    assert etapas(base) == ["data", "gen", "gen", "gen", "feats", "train", "eval"]
+    assert etapas(base) == ["data", "gen", "gen", "gen", "feats", "train", "eval", "bench"]
     assert [c for c in chamadas(base) if c[1] == "cache"] == []  # sem WW_SAVE nem flag, sem consulta
 
 
@@ -911,7 +912,7 @@ def test_wwcache_poe_o_work_de_volta_antes_do_gen_e_empacota_so_no_save_do_run(t
     antes = {n: open(os.path.join(origem, n), "rb").read() for n in lista(origem)}
     r = rodar(base, save=destino, cache=origem, dev_only=True)
     assert r.returncode == 0, r.stderr
-    assert etapas(base) == ["data", "drop", "gen", "gen", "gen", "feats", "train", "eval"]
+    assert etapas(base) == ["data", "drop", "gen", "gen", "gen", "feats", "train", "eval", "bench"]
     for _, (work, _) in enumerate(snapshots(base)["gen"]):
         assert set(arq) <= set(work)  # o work/ restaurado já está lá antes do 1o gen
     with open(os.path.join(base, "work", "stamp.json"), "rb") as f:
@@ -1198,6 +1199,53 @@ def test_smoke_e_dev_only_passam_as_flags_e_nao_deixam_nome_de_teste(tmp_path):
         assert "test.tar" not in lista(destino) and "test.tar.sha256" not in lista(destino)
         assert membros(os.path.join(destino, "work.tar")) == DEV_ESPERADO
         assert not [n for n in lista(destino) if "_test" in n or n.startswith("stream_test")]
+
+
+def test_bench_roda_depois_do_eval_e_antes_do_sample_e_o_save_leva_o_manifesto_e_o_json(tmp_path):
+    base, destino = str(tmp_path / "run"), str(tmp_path / "save")
+    montar(base)
+    r = rodar(base, save=destino)
+    assert r.returncode == 0, r.stderr
+    ordem = [c[1] for c in todas_chamadas(base) if len(c) > 1]
+    assert ordem.index("eval") < ordem.index("bench") < ordem.index("sample") and ordem.count("bench") == 1
+    etapa = [l.split()[1] for l in stages(base)]
+    assert etapa.index("eval") < etapa.index("bench") < etapa.index("sample")
+    assert {"wake.json", "bench.json", "bench.log"} <= set(lista(destino))
+    assert open(os.path.join(destino, "wake.json"), "rb").read() == b"novo\n"
+
+
+def test_bench_passa_o_small_e_o_dev_only_e_roda_em_toda_execucao(tmp_path):
+    for i, (small, dev) in enumerate(((False, False), (True, False), (False, True), (True, True))):
+        base = str(tmp_path / f"run{i}")
+        montar(base)
+        r = rodar(base, small=small, dev_only=dev)
+        assert r.returncode == 0, (small, dev, r.stderr)
+        bench = [c for c in chamadas(base) if c[1] == "bench"]
+        assert len(bench) == 1 and ("--small" in bench[0]) == small and ("--dev-only" in bench[0]) == dev, bench
+
+
+def test_bench_nao_roda_se_o_eval_falha(tmp_path):
+    base, destino = str(tmp_path / "run"), str(tmp_path / "save")
+    montar(base)
+    r = rodar(base, save=destino, fail="ww.py eval")
+    assert r.returncode != 0
+    assert "bench" not in [c[1] for c in todas_chamadas(base) if len(c) > 1]
+    assert not {"wake.json", "bench.json", "bench.log"} & set(lista(destino))
+
+
+def test_bench_que_falha_guarda_o_pack_do_fim_e_o_log_e_nao_publica_o_json(tmp_path):
+    base, destino = str(tmp_path / "run"), str(tmp_path / "save")
+    montar(base)
+    montar_artefatos(base)
+    escrever_work(base, stream_falso("val"))
+    # os dois arquivos de um run anterior estão em out/: sem registro deste run, nada sai
+    for n in ("wake.json", "bench.json"):
+        escrever(os.path.join(base, "out", n), "de antes")
+    r = rodar(base, save=destino, fail="ww.py bench")
+    assert r.returncode != 0 and any("FAILED" in l for l in stages(base))
+    assert membros(os.path.join(destino, "work.tar")) == sorted(stream_falso("val"))
+    assert "bench.log" in lista(destino) and not {"wake.json", "bench.json"} & set(lista(destino))
+    assert "sample" not in [c[1] for c in todas_chamadas(base) if len(c) > 1]
 
 
 def test_sample_pega_o_fixture_no_smoke_e_some_no_dev_only(tmp_path):
