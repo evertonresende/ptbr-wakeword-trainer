@@ -1647,7 +1647,8 @@ The text is ready to send as it is.
 - **Local prep before the next smoke** (all done before the first push of this text; ‡ hours: 2 + 0.5 + 0.5 + 0.5 h):
   - **F-02** (`e070944`): `ww.download` writes to `<dest>.part` with the total size recorded beside it, resumes with `Range` only when the server reports the same total, checks the final size against `Content-Length`, prints `dl <name> <got>/<total> GB <MB/s>` every 60 s and `sha256 <name> <hex> <bytes>`, then renames. `untar_stream` extracts from the local file with the same keep filters, then deletes it, and tries each mirror 3 times. FLEURS, MLS, MUSAN and LibriSpeech use it. The MUSAN and LibriSpeech lists keep the three hosts that answered with the right size.
   - **F-03** (`0af1b56`): a source counts as present only with `data/<source>/.complete`, written after the whole extraction, with one `url bytes sha256` line per archive (FLEURS has three), and printed in `data.log`.
-  - **F-T25a** (`a926fd8`): in full mode `ww.py data` stops with BLOQUEIO when no LibriSpeech file is on disk, and `data.log` and `work/split.json` record `libri_files`. LibriSpeech feeds `feat_speech`, `feat_pos` and `feat_neg`, which R0 builds first and T25 and T27 inherit from R0's `work.tar`; R0 cannot be repeated once the test is read, so the check has to be in R0's code. Small mode is not affected. This moves the check from T25 to here.
+  - **F-T25a** (`a926fd8`): in full mode `ww.py data` stops with BLOQUEIO when LibriSpeech has no marker or no file on disk, and `data.log` and `work/split.json` record `libri_files`. LibriSpeech feeds `feat_speech`, `feat_pos` and `feat_neg`, which R0 builds first and T25 and T27 inherit from R0's `work.tar`; R0 cannot be repeated once the test is read, so the check has to be in R0's code. Small mode is not affected. This moves the check from T25 to here.
+  - **Fixes from the first review** (new commits on top; the three commits above stay as they are): `b2ae3cb` prints the marker lines and the `sha256` line also for data that was restored, so a run over restored data (S2) or a restart shows them in `data.log`; `6887882` makes full mode need the LibriSpeech marker, not only some files, so a half-extracted tree stops the run; `7c76764` prints `x <name> <files> files <GB> GB` every 60 s while an archive is extracted, which the 5-min stall rule below needs; `b509a19` adds tests for the resume reset, the `Content-Range` total and the MUSAN and LibriSpeech markers; `9bc2140` stops on a full disk and keeps the archive; `108253d` waits 10 s and then 20 s between the tries of a mirror. Left for later: the v1 MLS transcript recovery (`ensure_mls_transcripts`) has no resume or progress, and it runs only for the v1 layout, which block D does not reach.
   - **P-01:** this text.
   - `colab/run_all.sh` does not change: the restore, the snapshot and the copies are operator steps, and S1 showed that SIGTERM skips `save()`, so on a stop the operator copies the logs straight from the run folder, which needs no code.
 - **Where the data lives.** The owner's Drive, mounted by hand in the owner's browser (the owner's choice). `data/` goes there as one tar per source with a `.sha256` file, in `MyDrive/ww-v2/data/`: `data-fleurs.tar`, `data-mls.tar`, `data-musan.tar`, `data-libri.tar`. Runs never read file trees through the mount, only these tars.
@@ -1662,7 +1663,7 @@ The text is ready to send as it is.
 - **Owner steps (flow B), about 6 min ‡ each time, twice: once for block D (CPU) and once for S2 + R0 (T4 GPU, standard RAM).**
   1. **[OWNER, ~3 min]** At the agreed time, open Colab in a browser signed in with the account that runs Colab. Click "New notebook". Runtime → Change runtime type: **CPU** for block D, **T4 GPU** with standard RAM for S2 + R0. Click Connect.
   2. **[OWNER, ~2 min]** Run `from google.colab import drive; drive.mount('/content/drive')`. Choose the **same account** and allow access. Wait for "Mounted at /content/drive". (If another account signs in, the operator's Drive check finds nothing.)
-  3. **[OWNER, ~1 min]** Run `!echo <word> > owner_ready.txt`, with the word the operator sent, and reply "ready".
+  3. **[OWNER, ~1 min]** Run `!echo <word> > /content/owner_ready.txt`, with the word the operator sent, and reply "ready".
   4. **[OWNER]** Close the tab. Do **not** click "Disconnect and delete runtime", and do not end the session.
   - If the mount is lost during a run, the operator asks the owner to run `drive.mount('/content/drive', force_remount=True)` in the same notebook. The operator never remounts on its own.
 - **Rules for every block.**
@@ -1673,7 +1674,7 @@ The text is ready to send as it is.
   - **Handover folder** (outside the repo): text files only: `operator.txt` with the UTC time of each step, `stage.txt`, `run_info.txt`, the `*.log` files, `memlog.txt`, the Drive check table and the pings. No tar leaves the runtime except to the Drive.
   - **Stop procedure:** a stack dump of the Python process, kill the process group, copy the logs, run the Drive check on what was copied, delete the runtime.
 - **Block D: data to the Drive, on a CPU runtime (also the attach and mount test).**
-  1. Owner steps, flow B, CPU. Find the runtime and attach. `cat owner_ready.txt` must print the word. Not listed after 15 min: try flow A once. Both flows fail: stop, delete anything the operator created, and return **BLOQUEIO C** (below).
+  1. Owner steps, flow B, CPU. Find the runtime and attach. `cat /content/owner_ready.txt` must print the word. Not listed after 15 min: try flow A once. Both flows fail: stop, delete anything the operator created, and return **BLOQUEIO C** (below).
   2. Record whether the mount is there and when the tab was closed.
   3. Upload the bundle, check out the SHA, run `bash colab/setup.sh > setup.log 2>&1`. Record `nproc`, RAM, free disk and `nvidia-smi` (no GPU expected). Peak local disk is about 45 GB ‡ (the archive, the tree, the snapshot and the mount cache). If less than 60 GB is free, delete each local snapshot tar as soon as it passes the Drive check; F-02 already deletes each archive after extraction.
   4. `cd $RUN && nohup python ww.py data > data.log 2>&1 &`, in full mode (no `--small`).
@@ -1686,11 +1687,11 @@ The text is ready to send as it is.
     - [ ] The mount stayed up at every ping after the tab closed, for at least 2 h.
     - [ ] The runtime stayed alive for the whole block.
     - [ ] Either the delete worked and the list of runtimes was empty, or the owner's delete is recorded.
-    - [ ] `data.log` has progress lines, one `sha256` line per archive, four markers, `dados ok` and `libri_files` above 0.
+    - [ ] `data.log` has progress lines (`dl` while downloading, `x` while extracting), one `sha256` line per archive, the four markers (six `complete` lines, FLEURS has three), `dados ok` and `libri_files` above 0.
     - [ ] All four tars passed the Drive check.
     - [ ] The record has the MUSAN download time and average rate, the Drive write rate (bytes ÷ seconds, from the `cp` start to the last checksum match), whether the flush worked, and the CPU runtime hours (**counted apart from the T4 hours**; see the hours below).
   - **Stop rules for block D:**
-    - **Stalled:** no `dl` line for 5 min, or the same byte count for 10 min. Kill and restart the same command; F-02 resumes.
+    - **Stalled:** no `dl` or `x` line for 5 min, or the same byte count for 10 min. Kill and restart the same command with `>>` in place of `>` (a `>` would erase the `sha256` and `complete` lines of the archives already done); F-02 resumes, and a finished archive is only checked and extracted.
     - **Too slow:** a 20-min average below 0.3 MB/s. Same restart, which opens a new connection.
     - **Too many restarts:** after 3 restarts for one source, stop.
     - **Too long:** the runtime has run more than 4 h (twice the estimate). Stop.
@@ -1701,7 +1702,7 @@ The text is ready to send as it is.
   2. Upload the bundle and check out the SHA.
   3. **Restore the data:** `cp` the four tars and their `.sha256` files from `$DRV/data/` to a local folder; `sha256sum -c` on each (any mismatch: stop); `tar -xf … -C $RUN`; check the four markers; time the restore.
   4. **S2:** `WW_SMALL=1 WW_SAVE=<local>/r0-smoke-<UTC date>-2 nohup bash colab/run_all.sh > run.log 2>&1 &`, with every other `WW_*` variable and `GEN_PARTS` unset.
-  5. **S2 acceptance:** step 2 of the runner steps below, unchanged, plus: `data.log` downloaded nothing and has the four marker lines; `feats.log` has a per-source line for LibriSpeech; the MUSAN note layout and the `musan` entry of `split.json` are written down; the S2 save folder was copied to `$DRV/r0-smoke-<date>-2/` and passed the Drive check, without unmounting. If any of these fails, stop and open an `F-xx`; delete the runtime after the Drive check of what exists.
+  5. **S2 acceptance:** step 2 of the runner steps below, unchanged, plus: `data.log` has no `dl` line and prints the markers of the four sources (six `complete` lines: FLEURS has three); `feats.log` has a per-source line for LibriSpeech; the MUSAN note layout and the `musan` entry of `split.json` are written down; the S2 save folder was copied to `$DRV/r0-smoke-<date>-2/` and passed the Drive check, without unmounting. If any of these fails, stop and open an `F-xx`; delete the runtime after the Drive check of what exists.
   6. **G0:** project R0's hours from S2's measured rates, scaled to R0's amounts:
 
      | Part | Projection |
