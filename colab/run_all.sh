@@ -75,8 +75,9 @@ if [ -z "$why" ] && [ -n "${WW_SAVE:-}" ] && same "$WW_SAVE" "$PWD"; then
 fi
 # O destino de cada run é novo: uma pasta que não existe, ou que não tem a saída de uma publicação anterior (o
 # stage.txt, o run_info.txt e os dois tars são o que todo run publica primeiro ou sempre). O script não apaga
-# a saída de outro run, e a de dois runs nunca se mistura. Um arquivo do usuário no destino só muda se este run
-# escreve lá um arquivo de mesmo nome (ver o cabeçalho).
+# o que outro run publicou: o .tmp de um tar que ele não terminou é sobrescrito, e a saída de dois runs nunca se
+# mistura. Um arquivo do usuário no destino só muda se este run escreve lá um arquivo de mesmo nome (ver o
+# cabeçalho).
 if [ -z "$why" ] && [ -n "${WW_SAVE:-}" ]; then
   if [ -e "$WW_SAVE" ] || [ -L "$WW_SAVE" ]; then
     [ -d "$WW_SAVE" ] && [ -r "$WW_SAVE" ] && [ -w "$WW_SAVE" ] && [ -x "$WW_SAVE" ] ||
