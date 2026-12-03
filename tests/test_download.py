@@ -290,3 +290,50 @@ def test_espelhos_do_musan_e_do_libri_sao_os_que_responderam():
     for fonte in ("musan", "libri"):
         assert len(ww.URLS[fonte]) == 3
         assert not any("us.openslr.org" in u for u in ww.URLS[fonte])
+
+
+# ---------------------------------------------------------------- F-T25a: LibriSpeech no modo completo
+def _flac(base, n):
+    for i in range(n):
+        fn = os.path.join(base, "data", "libri", "LibriSpeech", "dev-clean", "84", "1", f"84-1-{i:04d}.flac")
+        os.makedirs(os.path.dirname(fn), exist_ok=True)
+        sf.write(fn, np.zeros(160, np.int16), ww.SR, subtype="PCM_16", format="FLAC")
+
+
+def test_modo_completo_sem_libri_para_antes_do_split(raiz, monkeypatch):
+    chamadas = []
+    monkeypatch.setattr(ww, "download_data", lambda small: None)
+    monkeypatch.setattr(ww, "build_split", lambda small: chamadas.append(small))
+    with pytest.raises(SystemExit) as e:
+        ww.cmd_data(False)
+    assert "BLOQUEIO" in str(e.value) and "LibriSpeech" in str(e.value)
+    assert chamadas == []
+
+
+def test_modo_small_passa_sem_libri(raiz, monkeypatch, capsys):
+    chamadas = []
+    monkeypatch.setattr(ww, "download_data", lambda small: None)
+    monkeypatch.setattr(ww, "build_split", lambda small: chamadas.append(small))
+    ww.cmd_data(True)
+    assert chamadas == [True]
+    assert "libri_files: 0" in capsys.readouterr().out
+
+
+def test_modo_completo_com_libri_loga_a_contagem_e_segue(raiz, monkeypatch, capsys):
+    _flac(str(raiz), 3)
+    chamadas = []
+    monkeypatch.setattr(ww, "download_data", lambda small: None)
+    monkeypatch.setattr(ww, "build_split", lambda small: chamadas.append(small))
+    ww.cmd_data(False)
+    assert chamadas == [False]
+    assert "libri_files: 3" in capsys.readouterr().out
+
+
+def test_contagem_do_libri_vai_para_o_split_json(raiz, monkeypatch):
+    sys.path.insert(0, os.path.join(RAIZ, "tests"))
+    import test_negatives as tn
+    tn._tree(str(raiz))
+    _flac(str(raiz), 3)
+    monkeypatch.setattr(ww, "file_seconds", tn._fake_seconds)
+    ww.build_split(False)
+    assert tn._split(str(raiz))["libri_files"] == 3

@@ -832,6 +832,7 @@ def build_split(small):
         "floors": dict(SMALL_FLOORS if small else FLOORS),
         "train_readers": [r for r in _reader_ids() if r not in held],
         "train_mls_files": len(train_files),
+        "libri_files": len(_libri_files()),
         "fleurs_speaker_ids": fleurs_spk is not None,
         "musan": {"music_kept": bool(music_kept), "music_files": len(music), "noise_files": len(noise)},
         "val": {
@@ -934,6 +935,13 @@ def download_sources(small):
 
 def cmd_data(small):
     download_data(small)
+    libri = len(_libri_files())
+    p(f"libri_files: {libri}")
+    if libri == 0 and not small:
+        # O LibriSpeech alimenta feat_speech, feat_pos e feat_neg, que o R0 monta antes de tudo e que as
+        # execuções seguintes herdam do work.tar: sem ele o R0 não se repete depois de ler o teste.
+        raise SystemExit("BLOQUEIO: modo completo sem arquivo do LibriSpeech em data/libri "
+                         "(veja os espelhos no data.log)")
     build_split(small)  # os pisos são conferidos aqui, antes de qualquer `gen`
     p("dados ok")
 
