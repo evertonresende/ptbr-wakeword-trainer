@@ -570,6 +570,17 @@ def test_destino_com_a_saida_de_uma_publicacao_anterior_e_recusado_sem_tocar_em_
         assert any("FAILED" in l for l in stages(base)), marca
         assert chamadas(base) == [] and not os.path.exists(os.path.join(base, "setup.log")), marca
         assert arvore(destino) == antes, marca
+    # Um stage.txt que é link para o nada também é sinal: o -e não o vê, o -L sim. O link fica, e o alvo não nasce.
+    base, destino = str(tmp_path / "run-link"), str(tmp_path / "save-link")
+    montar(base)
+    os.makedirs(destino)
+    alvo = str(tmp_path / "alvo-que-nao-existe")
+    os.symlink(alvo, os.path.join(destino, "stage.txt"))
+    r = rodar(base, save=destino)
+    assert r.returncode != 0 and "FAILED" in r.stderr and "stage.txt" in r.stderr, r.stderr
+    assert chamadas(base) == [] and not os.path.exists(os.path.join(base, "setup.log"))
+    assert lista(destino) == ["stage.txt"] and os.readlink(os.path.join(destino, "stage.txt")) == alvo
+    assert not os.path.lexists(alvo)
 
 
 def test_duas_execucoes_no_mesmo_destino_a_segunda_e_recusada_e_a_primeira_fica(tmp_path):
