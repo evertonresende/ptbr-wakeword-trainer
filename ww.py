@@ -16,6 +16,8 @@ import argparse
 import bisect
 import collections
 import glob
+import hashlib
+import http.client
 import itertools
 import json
 import multiprocessing as mp
@@ -85,9 +87,10 @@ URLS = {
     "base": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/{f}",
     "fleurs": "https://huggingface.co/datasets/google/fleurs/resolve/main/data/pt_br/{f}",
     "mls": "https://dl.fbaipublicfiles.com/mls/mls_portuguese_opus.tar.gz",
-    "musan": ["https://openslr.org/resources/17/musan.tar.gz", "https://us.openslr.org/resources/17/musan.tar.gz"],
-    "libri": ["https://openslr.elda.org/resources/12/dev-clean.tar.gz", "https://us.openslr.org/resources/12/dev-clean.tar.gz",
-              "https://www.openslr.org/resources/12/dev-clean.tar.gz"],
+    # Só os hosts que responderam com o tamanho certo (HEAD, 2026-12-03): o `us.openslr.org` saiu.
+    "musan": ["https://openslr.org/resources/17/musan.tar.gz", "https://openslr.elda.org/resources/17/musan.tar.gz", "https://openslr.trmal.net/resources/17/musan.tar.gz"],
+    "libri": ["https://openslr.elda.org/resources/12/dev-clean.tar.gz", "https://www.openslr.org/resources/12/dev-clean.tar.gz",
+              "https://openslr.trmal.net/resources/12/dev-clean.tar.gz"],
 }
 AUDIO_EXT = (".wav", ".flac", ".mp3", ".ogg", ".opus")
 # Pisos dos negativos base, em horas, depois de todos os filtros e sem TTS (protocolo v2).
@@ -143,12 +146,112 @@ def fetch(url, dest):
         os.replace(dest + ".part", dest)
 
 
-def untar_stream(url, dest, keep=lambda name: True):
-    """Baixa e extrai em streaming (sem guardar o .tar.gz)."""
-    with urllib.request.urlopen(url, timeout=60) as r, tarfile.open(fileobj=r, mode="r|gz") as t:
+DL_TRIES = 3  # tentativas por espelho; cada retomada parte do .part
+_NET = (OSError, http.client.HTTPException, EOFError, zlib.error, tarfile.TarError)
+
+
+def _sha256(fn):
+    h = hashlib.sha256()
+    with open(fn, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def _open_at(url, have, recorded, urlopen):
+    """Abre a resposta já na posição certa: retoma em `have` só se for o mesmo arquivo, senão do byte 0."""
+    hdr = {"Range": f"bytes={have}-"} if have and recorded else {}
+    r = urlopen(urllib.request.Request(url, headers=hdr), timeout=60)
+    if getattr(r, "status", 200) == 206:
+        m = re.fullmatch(r"bytes (\d+)-\d+/(\d+)", r.headers.get("Content-Range", ""))
+        if m and int(m[1]) == have and int(m[2]) == recorded:
+            return r, recorded, have
+        r.close()  # outro tamanho: não se junta com bytes de outro arquivo
+        r = urlopen(urllib.request.Request(url), timeout=60)
+    n = r.headers.get("Content-Length")
+    if n is None:
+        raise OSError(f"{url}: sem Content-Length")
+    return r, int(n), 0  # 200: o servidor ignorou o Range e mandou tudo
+
+
+def download(url, dest, urlopen=None, every=60):
+    """Baixa `url` para `dest` pelo `dest.part`, retomando com Range. Devolve `(bytes, sha256)`.
+
+    O tamanho total fica em `dest.part.len`; o parcial só é retomado se o servidor disser o mesmo
+    total. No fim o tamanho tem que ser o do Content-Length, senão levanta `OSError` e o parcial
+    fica para a próxima tentativa. Imprime o progresso a cada `every` segundos.
+    """
+    urlopen = urlopen or urllib.request.urlopen
+    name = os.path.basename(dest)
+    part, meta = dest + ".part", dest + ".part.len"
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    have = os.path.getsize(part) if os.path.exists(part) else 0
+    recorded = int(open(meta).read() or 0) if os.path.exists(meta) else 0
+    if have > recorded:
+        have = recorded = 0  # parcial sem tamanho gravado, ou maior que ele: recomeça
+    total = recorded
+    if not recorded or have < recorded:
+        r, total, start = _open_at(url, have, recorded, urlopen)
+        with r, open(part, "ab" if start else "wb") as f:
+            with open(meta, "w") as m:
+                m.write(str(total))
+            got = last_got = start
+            last = time.monotonic()
+            for chunk in iter(lambda: r.read(1 << 20), b""):
+                f.write(chunk)
+                got += len(chunk)
+                now = time.monotonic()
+                if now - last >= every:
+                    p(f"dl {name} {got / 1e9:.2f}/{total / 1e9:.2f} GB "
+                      f"{(got - last_got) / 1e6 / max(now - last, 1e-9):.1f} MB/s")
+                    last, last_got = now, got
+    size = os.path.getsize(part)
+    if size != total:
+        raise OSError(f"{name}: {size} de {total} bytes")
+    sha = _sha256(part)
+    p(f"sha256 {name} {sha} {size}")
+    os.replace(part, dest)
+    os.remove(meta)
+    return size, sha
+
+
+def _extract(arc, dest, keep):
+    with tarfile.open(arc, "r:gz") as t:
         for m in t:
             if m.isfile() and keep(m.name):
                 t.extract(m, dest, filter="data")
+
+
+def untar_stream(urls, dest, keep=lambda name: True, name=None, urlopen=None, required=True):
+    """Baixa o arquivo (com retomada), extrai o que `keep` guarda e apaga o arquivo.
+
+    Cada espelho tem `DL_TRIES` tentativas, e cada tentativa retoma do parcial. Devolve a linha do
+    marcador `url bytes sha256`. Sem espelho que sirva: `SystemExit` com as URLs, ou `None` se
+    `required` é falso.
+    """
+    urls = [urls] if isinstance(urls, str) else list(urls)
+    name = name or os.path.basename(urls[0])
+    arc = os.path.join(os.path.dirname(dest), "_dl", name)
+    for url in urls:
+        for _ in range(DL_TRIES):
+            try:
+                n, sha = (os.path.getsize(arc), _sha256(arc)) if os.path.exists(arc) else download(url, arc, urlopen)
+                break
+            except _NET as e:
+                p("download falhou", url, repr(e))
+        else:
+            continue
+        try:
+            _extract(arc, dest, keep)
+        except _NET as e:
+            p("extração falhou", url, repr(e))
+            os.remove(arc)  # um arquivo inteiro e estragado não melhora na segunda leitura
+            continue
+        os.remove(arc)
+        return f"{url} {n} {sha}"
+    if required:
+        raise SystemExit("download falhou em todos os espelhos: " + " ".join(urls))
+    p("sem espelho para", name, urls)
 
 
 def file_seconds(fn):
@@ -783,29 +886,23 @@ def download_data(small):
     for s in ("dev", "test", "train"):
         fetch(URLS["fleurs"].format(f=f"{s}.tsv"), path("data", "fleurs", f"{s}.tsv"))
         if not glob.glob(path("data", "fleurs", s, "*.wav")):
-            untar_stream(URLS["fleurs"].format(f=f"audio/{s}.tar.gz"), path("data", "fleurs"))
+            untar_stream(URLS["fleurs"].format(f=f"audio/{s}.tar.gz"), path("data", "fleurs"),
+                         name=f"fleurs-{s}.tar.gz")
         p("fleurs", s, len(glob.glob(path("data", "fleurs", s, "*.wav"))))
     # O MLS entra também no small: o smoke tem que tocar os caminhos novos (T21).
     if not glob.glob(path("data", "mls", "*", "test", "audio")):
         untar_stream(URLS["mls"], path("data", "mls"),
-                     lambda n: n.endswith(".opus") or os.path.basename(n) == "transcripts.txt")
+                     lambda n: n.endswith(".opus") or os.path.basename(n) == "transcripts.txt",
+                     name="mls.tar.gz")
     # Um layout extraído pela v1 tem o áudio e nenhum transcrito: recupera antes do split.
     ensure_mls_transcripts()
     # MUSAN: só música, ruído e as notas de licença. A fala do MUSAN nunca entra.
     if not glob.glob(path("data", "musan", "**", "noise"), recursive=True):
-        for url in URLS["musan"]:
-            try:
-                untar_stream(url, path("data", "musan"), musan_member)
-                break
-            except OSError as e:
-                p("MUSAN falhou em", url, e)
-    # LibriSpeech (inglês) é opcional: o openslr.org às vezes não responde do Colab.
-    for url in [] if small or glob.glob(path("data", "libri", "LibriSpeech", "dev-clean", "*")) else URLS["libri"]:
-        try:
-            untar_stream(url, path("data", "libri"), lambda n: n.endswith(".flac"))
-            break
-        except OSError as e:
-            p("LibriSpeech falhou em", url, e)
+        untar_stream(URLS["musan"], path("data", "musan"), musan_member, name="musan.tar.gz")
+    # LibriSpeech (inglês): sem espelho a execução segue, e o modo completo para no `cmd_data`.
+    if not small and not glob.glob(path("data", "libri", "LibriSpeech", "dev-clean", "*")):
+        untar_stream(URLS["libri"], path("data", "libri"), lambda n: n.endswith(".flac"),
+                     name="libri.tar.gz", required=False)
 
 
 def cmd_data(small):

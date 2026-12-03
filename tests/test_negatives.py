@@ -468,9 +468,13 @@ def test_extracao_do_musan_guarda_o_license_sem_extensao_da_musica(monkeypatch, 
         "musan/speech/librivox/LICENSE": "d", "musan/speech/librivox/LICENSE.txt": "e",
         "musan/speech/librivox/speech-0001.wav": "x", "musan/speech/LICENSE.txt": "f",
     }
-    monkeypatch.setattr(ww.urllib.request, "urlopen", lambda url, timeout=None: _tar_gz(membros))
+
+    def servidor(req, timeout=None):
+        corpo = _tar_gz(membros)
+        corpo.status, corpo.headers = 200, {"Content-Length": str(len(corpo.getvalue()))}
+        return corpo
     destino = str(tmp_path / "musan")
-    ww.untar_stream("sem-rede", destino, ww.musan_member)
+    ww.untar_stream("espelho://sem-rede/musan.tar.gz", destino, ww.musan_member, urlopen=servidor)
     no_disco = {os.path.relpath(os.path.join(b, n), destino).replace(os.sep, "/")
                 for b, _, ns in os.walk(destino) for n in ns}
     assert no_disco == {
