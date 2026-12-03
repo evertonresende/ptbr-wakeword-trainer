@@ -317,6 +317,12 @@ def test_espelhos_do_musan_e_do_libri_sao_os_que_responderam():
 
 
 # ---------------------------------------------------------------- F-T25a: LibriSpeech no modo completo
+def _marca_libri(base):
+    os.makedirs(os.path.join(base, "data", "libri"), exist_ok=True)
+    with open(os.path.join(base, "data", "libri", ".complete"), "w") as f:
+        f.write("u/libri 1 " + "0" * 64 + "\n")
+
+
 def _flac(base, n):
     for i in range(n):
         fn = os.path.join(base, "data", "libri", "LibriSpeech", "dev-clean", "84", "1", f"84-1-{i:04d}.flac")
@@ -343,8 +349,22 @@ def test_modo_small_passa_sem_libri(raiz, monkeypatch, capsys):
     assert "libri_files: 0" in capsys.readouterr().out
 
 
+def test_modo_completo_com_arvore_parcial_do_libri_sem_marcador_para_antes_do_split(raiz, monkeypatch, capsys):
+    # a extração morreu e os espelhos ficaram fora do ar: os .flac que ficaram não são a fonte inteira
+    _flac(str(raiz), 3)
+    chamadas = []
+    monkeypatch.setattr(ww, "download_data", lambda small: None)
+    monkeypatch.setattr(ww, "build_split", lambda small: chamadas.append(small))
+    with pytest.raises(SystemExit) as e:
+        ww.cmd_data(False)
+    assert "BLOQUEIO" in str(e.value) and "LibriSpeech" in str(e.value)
+    assert chamadas == []
+    assert "libri_files: 3" in capsys.readouterr().out  # a contagem continua no log
+
+
 def test_modo_completo_com_libri_loga_a_contagem_e_segue(raiz, monkeypatch, capsys):
     _flac(str(raiz), 3)
+    _marca_libri(str(raiz))
     chamadas = []
     monkeypatch.setattr(ww, "download_data", lambda small: None)
     monkeypatch.setattr(ww, "build_split", lambda small: chamadas.append(small))

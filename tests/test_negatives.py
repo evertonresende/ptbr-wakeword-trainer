@@ -708,6 +708,7 @@ def test_cmd_data_checa_o_split_antes_de_gerar(monkeypatch, tmp_path):
     monkeypatch.setattr(ww, "file_seconds", _fake_seconds)
     monkeypatch.setattr(ww, "download_data", lambda small: None)
     monkeypatch.setattr(ww, "_libri_files", lambda: ["a.flac"])  # o modo completo exige o LibriSpeech
+    monkeypatch.setattr(ww, "_marked", lambda src: True)  # inteiro, com o marcador
     monkeypatch.setattr(ww, "build_split", fake_build)
     with pytest.raises(SystemExit) as e:
         ww.cmd_data(False)

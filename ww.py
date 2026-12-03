@@ -956,11 +956,13 @@ def cmd_data(small):
     download_data(small)
     libri = len(_libri_files())
     p(f"libri_files: {libri}")
-    if libri == 0 and not small:
+    if (libri == 0 or not _marked("libri")) and not small:
         # O LibriSpeech alimenta feat_speech, feat_pos e feat_neg, que o R0 monta antes de tudo e que as
-        # execuções seguintes herdam do work.tar: sem ele o R0 não se repete depois de ler o teste.
-        raise SystemExit("BLOQUEIO: modo completo sem arquivo do LibriSpeech em data/libri "
-                         "(veja os espelhos no data.log)")
+        # execuções seguintes herdam do work.tar: sem ele inteiro (o marcador, não só alguns .flac que
+        # ficaram de extração morta) o R0 não se repete depois de ler o teste.
+        raise SystemExit("BLOQUEIO: modo completo sem o LibriSpeech inteiro em data/libri "
+                         f"({libri} arquivos, marcador {'sim' if _marked('libri') else 'não'}; "
+                         "veja os espelhos no data.log)")
     build_split(small)  # os pisos são conferidos aqui, antes de qualquer `gen`
     p("dados ok")
 
