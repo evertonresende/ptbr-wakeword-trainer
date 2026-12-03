@@ -2078,6 +2078,8 @@ def write_manifest():
             sys.exit(f"{path('out', 'report.json')} não tem {k}")
         if isinstance(rep[k], bool) or not isinstance(rep[k], (int, float)):
             sys.exit(f"{path('out', 'report.json')}: {k} tem que ser número")
+    if f"{NAME}.onnx" in ("melspectrogram.onnx", "embedding_model.onnx"):
+        sys.exit(f"{NAME}.onnx tem o nome de um modelo base: o save() copiaria um por cima do outro")
     files = {f"{NAME}.onnx": path("out", f"{NAME}.onnx"), "melspectrogram.onnx": path("models", "melspectrogram.onnx"),
              "embedding_model.onnx": path("models", "embedding_model.onnx")}
     sha = {name: sha256_file(_need(fn)) for name, fn in files.items()}

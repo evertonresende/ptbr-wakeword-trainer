@@ -170,6 +170,19 @@ def test_manifesto_com_limiar_ou_paciencia_de_outro_tipo_para_com_o_nome_da_chav
         assert not os.path.exists(os.path.join(base, "out", "wake.json")), rel
 
 
+def test_manifesto_com_o_nome_da_palavra_igual_ao_de_um_modelo_base_para_com_o_nome(monkeypatch, tmp_path):
+    # O save() copia os três ONNX para a mesma pasta: com o mesmo nome, o modelo base cobriria a cabeça.
+    for nome in ("melspectrogram", "embedding_model"):
+        base = str(tmp_path / nome)
+        _pasta(monkeypatch, base)
+        monkeypatch.setattr(ww, "NAME", nome)
+        _escreve(os.path.join(base, "out", f"{nome}.onnx"), b"cabeca")
+        with pytest.raises(SystemExit) as e:
+            ww.write_manifest()
+        assert f"{nome}.onnx" in str(e.value), nome
+        assert not os.path.exists(os.path.join(base, "out", "wake.json")), nome
+
+
 # ---------------------------------------------------------------- o bench inteiro, com o Model e o relógio falsos
 def _model_falso(monkeypatch, quadros, passo=0.002):
     """`openwakeword.model.Model` falso e um relógio que anda `passo` s a cada `predict`."""
