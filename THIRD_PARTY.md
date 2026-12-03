@@ -15,7 +15,7 @@ Only sources that allow commercial use go into training. The openWakeWord base m
 | FLEURS pt_br (Google) | real speech (negatives), validation and test | CC BY 4.0 (attribution) | ✅ | huggingface.co/datasets/google/fleurs |
 | Multilingual LibriSpeech, Portuguese (Meta) | real speech (negatives), validation and test (~37 h in training) | CC BY 4.0 (attribution) | ✅ | openslr.org/94 (files from `dl.fbaipublicfiles.com/mls`) |
 | MUSAN (OpenSLR resource 17) | real speech and noise (negatives): all the noise files and the music files whose licence allows it | CC BY 4.0; per-file music rule: keep only CC0, public domain, CC BY or CC BY-SA, read from the archive's own licence notes; if any music file's licence cannot be read, drop all music and use only the noise. The count kept is written by `data` in `work/split.json`; no v2 run has happened, so no count is recorded here. | ✅ | openslr.org/17 |
-| LibriSpeech dev-clean (English) | real speech (negatives), training only, optional | CC BY 4.0 (attribution) | ✅ | openslr.org/12 |
+| LibriSpeech dev-clean (English) | real speech (negatives), training only, required in the full run and skipped in `--small` | CC BY 4.0 (attribution) | ✅ | openslr.org/12 |
 | Piper / espeak-ng (programs) | only generate training audio | GPL-3.0 | ✅ (tool; not shipped) | — |
 
 Datasets, voices and models are downloaded by `ww.py` (`data` and `gen`) and `export_tflite.py mel`; none of them are stored in this repo.

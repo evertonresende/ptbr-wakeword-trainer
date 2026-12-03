@@ -17,7 +17,7 @@ The pipeline makes thousands of synthetic utterances say your word, mixes them i
 1. **`data`**: downloads Piper pt-BR voices, the openWakeWord base models, and real Portuguese speech:
    - [FLEURS pt_br](https://huggingface.co/datasets/google/fleurs);
    - [Multilingual LibriSpeech pt](https://openslr.org/94);
-   - LibriSpeech English, optional.
+   - LibriSpeech English, required in the full run and skipped with `--small`.
 2. **`gen`**: [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) and Piper say three kinds of text:
    - your word;
    - the **hard negatives** (words that sound like it);
