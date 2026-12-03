@@ -156,6 +156,20 @@ def test_manifesto_de_report_sem_limiar_para_com_o_nome_da_chave(monkeypatch, tm
     assert "threshold_from_val" in str(e.value)
 
 
+def test_manifesto_com_limiar_ou_paciencia_de_outro_tipo_para_com_o_nome_da_chave(monkeypatch, tmp_path):
+    ruins = [("threshold_from_val", {"threshold_from_val": "0.9", "patience_from_val": 3}),
+             ("patience_from_val", {"threshold_from_val": 0.9, "patience_from_val": None}),
+             ("threshold_from_val", {"threshold_from_val": True, "patience_from_val": 3}),
+             ("patience_from_val", {"threshold_from_val": 0.9, "patience_from_val": [3]})]
+    for i, (chave, rel) in enumerate(ruins):
+        base = str(tmp_path / f"r{i}")
+        _pasta(monkeypatch, base, report=rel)
+        with pytest.raises(SystemExit) as e:
+            ww.write_manifest()
+        assert chave in str(e.value), rel
+        assert not os.path.exists(os.path.join(base, "out", "wake.json")), rel
+
+
 # ---------------------------------------------------------------- o bench inteiro, com o Model e o relógio falsos
 def _model_falso(monkeypatch, quadros, passo=0.002):
     """`openwakeword.model.Model` falso e um relógio que anda `passo` s a cada `predict`."""

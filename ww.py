@@ -2076,6 +2076,8 @@ def write_manifest():
     for k in ("threshold_from_val", "patience_from_val"):
         if k not in rep:
             sys.exit(f"{path('out', 'report.json')} não tem {k}")
+        if isinstance(rep[k], bool) or not isinstance(rep[k], (int, float)):
+            sys.exit(f"{path('out', 'report.json')}: {k} tem que ser número")
     files = {f"{NAME}.onnx": path("out", f"{NAME}.onnx"), "melspectrogram.onnx": path("models", "melspectrogram.onnx"),
              "embedding_model.onnx": path("models", "embedding_model.onnx")}
     sha = {name: sha256_file(_need(fn)) for name, fn in files.items()}
