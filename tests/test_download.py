@@ -209,6 +209,18 @@ def test_linhas_de_progresso_e_de_sha256(raiz, capsys):
     assert f"sha256 musan.tar.gz {hashlib.sha256(dados).hexdigest()} {len(dados)}" in saida
 
 
+def test_arquivo_ja_em_disco_imprime_a_linha_do_sha256(raiz, capsys):
+    # a extração morreu e o arquivo ficou inteiro: o data.log do novo run também tem o sha256 dele
+    dados = _arquivo()
+    dl = raiz / "data" / "_dl"
+    dl.mkdir(parents=True)
+    (dl / "m.tar.gz").write_bytes(dados)
+    srv = _Servidor({URL_A: dados})
+    ww.untar_stream(URL_A, str(raiz / "data" / "musan"), name="m.tar.gz", urlopen=srv)
+    assert srv.pedidos == []
+    assert f"sha256 m.tar.gz {hashlib.sha256(dados).hexdigest()} {len(dados)}" in capsys.readouterr().out
+
+
 def test_filtro_do_musan_vale_na_extracao_do_arquivo_em_disco(raiz):
     membros = {"musan/music/fma/music-0001.wav": "x", "musan/noise/n-0001.wav": "x",
                "musan/speech/s-0001.wav": "x"}
@@ -269,6 +281,18 @@ def test_fonte_com_marcador_nao_e_baixada(raiz, monkeypatch):
     _cobaia(monkeypatch, chamadas)
     ww.download_sources(False)
     assert chamadas == []
+
+
+def test_dados_restaurados_imprimem_os_quatro_marcadores(raiz, monkeypatch, capsys):
+    # o S2 restaura os tars com os marcadores e não baixa nada: o data.log tem que mostrá-los mesmo assim
+    for s in ("fleurs", "mls", "musan", "libri"):
+        (raiz / "data" / s).mkdir(parents=True)
+        (raiz / "data" / s / ".complete").write_text(f"u/{s} 1 " + "0" * 64 + "\n")
+    chamadas = []
+    _cobaia(monkeypatch, chamadas)
+    ww.download_sources(True)  # small sobre o data/ completo: o libri restaurado também aparece
+    out = capsys.readouterr().out
+    assert chamadas == [] and all(f"complete {s} u/{s}" in out for s in ("fleurs", "mls", "musan", "libri"))
 
 
 def test_libri_fica_fora_do_small_e_a_falha_dele_nao_mata_o_download(raiz, monkeypatch):
