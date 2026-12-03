@@ -8,6 +8,7 @@ Roda com `.venv/bin/python -m pytest -q tests/test_download.py`.
 import hashlib
 import io
 import os
+import re
 import sys
 import tarfile
 import urllib.error
@@ -219,6 +220,48 @@ def test_arquivo_ja_em_disco_imprime_a_linha_do_sha256(raiz, capsys):
     ww.untar_stream(URL_A, str(raiz / "data" / "musan"), name="m.tar.gz", urlopen=srv)
     assert srv.pedidos == []
     assert f"sha256 m.tar.gz {hashlib.sha256(dados).hexdigest()} {len(dados)}" in capsys.readouterr().out
+
+
+def _relogio(monkeypatch, passo=61.0):
+    """Relógio falso: o `time.monotonic` anda `passo` segundos a cada chamada, e toda checagem de tempo passa do limite."""
+    t = [0.0]
+
+    def agora():
+        t[0] += passo
+        return t[0]
+    monkeypatch.setattr(ww.time, "monotonic", agora)
+
+
+def test_extracao_imprime_o_progresso_com_o_relogio_padrao(raiz, monkeypatch, capsys):
+    # sem `every`: vale o padrão do `untar_stream`, que é o que o data.log do Colab vê
+    _relogio(monkeypatch)
+    dados = _arquivo()
+    ww.untar_stream(URL_A, str(raiz / "data" / "musan"), name="m.tar.gz", urlopen=_Servidor({URL_A: dados}))
+    linhas = capsys.readouterr().out.splitlines()
+    assert any(" dl m.tar.gz " in l for l in linhas)
+    assert any(" x m.tar.gz start" in l for l in linhas)
+    assert any(re.search(r" x m\.tar\.gz \d+ files \d+\.\d\d GB$", l) for l in linhas)
+
+
+def test_extracao_imprime_mesmo_quando_o_filtro_pula_tudo(raiz, monkeypatch, capsys):
+    # o MUSAN passa horas lendo a fala sem extrair nada: a linha tem que sair por membro lido, não por membro guardado
+    _relogio(monkeypatch)
+    dados = _tar_gz_bytes({f"musan/speech/s{i}.wav": "x" for i in range(5)})
+    ww.untar_stream(URL_A, str(raiz / "data" / "musan"), lambda n: False, name="m.tar.gz",
+                    urlopen=_Servidor({URL_A: dados}))
+    assert len(re.findall(r" x m\.tar\.gz 0 files ", capsys.readouterr().out)) >= 5
+
+
+def test_linhas_de_progresso_saem_com_flush(raiz, monkeypatch):
+    # sob `nohup ... > data.log` linha sem flush fica horas no buffer e aciona a regra de travado
+    _relogio(monkeypatch)
+    chamadas = []
+    monkeypatch.setattr(ww, "print", lambda *a, **k: chamadas.append((a, k)), raising=False)
+    ww.untar_stream(URL_A, str(raiz / "data" / "musan"), name="m.tar.gz", urlopen=_Servidor({URL_A: _arquivo()}))
+    linhas = [(" ".join(map(str, a)), k) for a, k in chamadas]
+    progresso = [(l, k) for l, k in linhas if re.search(r"(^|\s)(dl|x) m\.tar\.gz ", l)]
+    assert any(re.search(r"(^|\s)dl ", l) for l, _ in progresso) and any(re.search(r"(^|\s)x ", l) for l, _ in progresso)
+    assert all(k.get("flush") is True for _, k in progresso)
 
 
 def test_filtro_do_musan_vale_na_extracao_do_arquivo_em_disco(raiz):

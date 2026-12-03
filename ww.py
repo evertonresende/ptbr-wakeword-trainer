@@ -215,11 +215,24 @@ def download(url, dest, urlopen=None, every=60):
     return size, sha
 
 
-def _extract(arc, dest, keep):
+def _extract(arc, dest, keep, every=60):
+    """Extrai o que `keep` guarda. Imprime `x <nome> <arquivos> files <GB> GB` a cada `every` s.
+
+    O relógio é conferido a cada membro lido, guardado ou não: o MUSAN lê horas de fala sem extrair
+    nada, e é nessa parte que o log não pode ficar mudo. GB = bytes já lidos do tar (sem o gzip).
+    """
+    name = os.path.basename(arc)
+    p(f"x {name} start")
+    n, last = 0, time.monotonic()
     with tarfile.open(arc, "r:gz") as t:
         for m in t:
             if m.isfile() and keep(m.name):
                 t.extract(m, dest, filter="data")
+                n += 1
+            now = time.monotonic()
+            if now - last >= every:
+                p(f"x {name} {n} files {t.offset / 1e9:.2f} GB")
+                last = now
 
 
 def untar_stream(urls, dest, keep=lambda name: True, name=None, urlopen=None, required=True):
