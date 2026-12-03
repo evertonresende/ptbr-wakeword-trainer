@@ -680,6 +680,8 @@ def test_nome_da_palavra_que_nao_e_texto_valido_nao_vira_nome_de_arquivo(tmp_pat
     # `"name": 123` e `"name": "modelo\n"` o ww.py recusa. O script lê o nome antes dele, só com a biblioteca
     # padrão: 123 virava "123", e o fim de linha de "modelo\n" era cortado pela substituição de comando. Com um
     # ww.py que aceita tudo, nada disso chega a out/<nome>.onnx: o ONNX do usuário no destino fica como está.
+    # Com o nome válido "modelo", o run publica out/modelo.onnx, e o modelo.onnx do usuário é substituído (a regra
+    # do destino: o nome que este run escreve lá).
     meu = {"123.onnx": b"meu 123", "modelo.onnx": b"meu modelo"}
     for nome, valido in ((123, False), ("modelo\n", False), ("modelo", True)):
         base, destino = str(tmp_path / f"run-{nome!r}"), str(tmp_path / f"save-{nome!r}")
@@ -704,6 +706,34 @@ def test_nome_da_palavra_que_nao_e_texto_valido_nao_vira_nome_de_arquivo(tmp_pat
             assert open(os.path.join(destino, "modelo.onnx"), "rb").read() == b"de antes modelo.onnx"
         else:
             assert not any(b"de antes" in open(os.path.join(destino, n), "rb").read() for n in lista(destino)), nome
+
+
+def test_no_destino_so_muda_o_arquivo_do_usuario_com_nome_que_o_run_escreve(tmp_path):
+    # A regra do destino, como o README, o plano e o cabeçalho do script a escrevem. Em pasta sem a saída de
+    # outra publicação, o arquivo do usuário com o nome de algo que este run escreve lá é substituído, e o
+    # work.tar.tmp dele vira o tar; com nome que este run não escreveu (o report.json depois de um eval que
+    # falha) ou com outro nome (gen007.log, notas.txt), fica com os mesmos bytes.
+    meus = {"report.json": b"meu relatorio", "head.pt": b"minha cabeca", "run_all.log": b"meu log",
+            "melspectrogram.onnx": b"meu mel", "work.tar.tmp": b"meu tmp", "work.tar.sha256": b"meu sha",
+            "gen007.log": b"meu gen 7", "notas.txt": b"minhas notas"}
+    for modo, extra in (("alldone", {}), ("eval falha", {"fail": "ww.py eval"})):
+        base, destino = str(tmp_path / f"run-{modo}"), str(tmp_path / f"save-{modo}")
+        montar(base)
+        montar_artefatos(base)
+        escrever_work(base, {"stamp.json": b"{}"})
+        os.makedirs(destino)
+        for n, d in meus.items():
+            with open(os.path.join(destino, n), "wb") as f:
+                f.write(d)
+        r = rodar(base, save=destino, **extra)
+        assert (r.returncode == 0) == (modo == "alldone"), (modo, r.stderr)
+        depois = {n: open(os.path.join(destino, n), "rb").read() for n in lista(destino)}
+        assert depois["gen007.log"] == b"meu gen 7" and depois["notas.txt"] == b"minhas notas", modo
+        assert depois["head.pt"] == b"novo\n" and depois["melspectrogram.onnx"] == b"x", modo
+        assert depois["run_all.log"] == open(os.path.join(base, "run_all.log"), "rb").read(), modo
+        assert "work.tar.tmp" not in depois and membros(os.path.join(destino, "work.tar")) == ["stamp.json"], modo
+        assert depois["work.tar.sha256"].split()[0].decode() == sha_de(depois["work.tar"]), modo
+        assert depois["report.json"] == (b"novo\n" if modo == "alldone" else b"meu relatorio"), modo
 
 
 # ---------------------------------------------------------------- caches, dev-only, fixture, cabeça (T22)

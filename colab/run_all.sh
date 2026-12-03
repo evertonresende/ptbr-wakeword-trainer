@@ -8,7 +8,10 @@
 #   registrou que este run escreveu (o log de cada etapa que começou e os arquivos de out/ de cada etapa que
 #   terminou bem), qualquer que seja a data dos arquivos. O destino é novo em cada run: se ele já tem a saída de uma
 #   publicação anterior (stage.txt, run_info.txt, work.tar ou test.tar), ou não é uma pasta, o run recusa. O script
-#   nunca apaga nada do destino, e o que o usuário guarda lá fica como está. Nunca pode ser a pasta de WW_CACHE,
+#   só muda um arquivo do usuário lá se este run escreve lá um arquivo de mesmo nome: substitui o arquivo (um log,
+#   report.json, head.pt, o ONNX, os models/*.onnx, o .sha256 de um tar), e um work.tar.tmp ou test.tar.tmp dele é
+#   sobrescrito e depois vira o tar ou é apagado. Com nome que este run não escreveu (o report.json depois de um
+#   eval que falha) ou com outro nome, o arquivo do usuário fica como está. Nunca pode ser a pasta de WW_CACHE,
 #   WW_TEST_CACHE ou WW_HEAD, e a pasta da execução também não pode ser qualquer destas, nem estar dentro de
 #   qualquer destas, nem ser o próprio WW_SAVE (recusa antes de qualquer escrita ou remoção).
 #   Também empacota work/ em $WW_SAVE/work.tar (depois do feats e do eval) e, na execução completa, os
@@ -71,7 +74,8 @@ if [ -z "$why" ] && [ -n "${WW_SAVE:-}" ] && same "$WW_SAVE" "$PWD"; then
 fi
 # O destino de cada run é novo: uma pasta que não existe, ou que não tem a saída de uma publicação anterior (o
 # stage.txt, o run_info.txt e os dois tars são o que todo run publica primeiro ou sempre). O script não apaga
-# nada do destino, então a saída de dois runs nunca se mistura; o que o usuário guarda lá fica como está.
+# a saída de outro run, e a de dois runs nunca se mistura. Um arquivo do usuário no destino só muda se este run
+# escreve lá um arquivo de mesmo nome (ver o cabeçalho).
 if [ -z "$why" ] && [ -n "${WW_SAVE:-}" ]; then
   if [ -e "$WW_SAVE" ] || [ -L "$WW_SAVE" ]; then
     [ -d "$WW_SAVE" ] && [ -r "$WW_SAVE" ] && [ -w "$WW_SAVE" ] && [ -x "$WW_SAVE" ] ||
