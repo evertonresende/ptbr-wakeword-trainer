@@ -47,8 +47,9 @@ save() {
   done
   return 0
 }
-# Falha com o motivo escrito: o mesmo fim do on_err, mas com a mensagem no stage.txt.
-die() { echo "$*" >&2; st "FAILED ($*)"; kill $(jobs -p) 2>/dev/null || true; save; exit 1; }
+# Falha com o motivo escrito: o mesmo fim do on_err, mas com a mensagem no stage.txt. O `|| true`: com o tee
+# do log morto (abaixo), o echo falha, e o `set -e` sairia antes do FAILED e do save().
+die() { echo "$*" >&2 || true; st "FAILED ($*)"; kill $(jobs -p) 2>/dev/null || true; save; exit 1; }
 # Qualquer etapa que falhar: avisa no stage.txt, derruba os gen que ainda rodam na GPU e sai com o
 # código real da etapa (sem o `exit`, o status vira o da última linha do trap).
 on_err() { rc=$?; st "FAILED (exit $rc), veja os *.log"; kill $(jobs -p) 2>/dev/null || true; save; exit "$rc"; }
@@ -98,6 +99,9 @@ rm -f stage.txt run_info.txt
 # O que o script diz no stderr (o motivo de uma recusa, o erro do tar ou do `ww.py cache`) também vai para o
 # run_all.log, que o save() publica: no comando com `nohup ... > run.log`, o run.log fica na pasta da execução
 # e some com o runtime. Só começa aqui, depois das recusas de pasta, que não escrevem nada nem publicam nada.
+# Um tee morto de fora deixa o stderr sem leitor: com o SIGPIPE padrão, a escrita seguinte matava o script sem
+# FAILED e sem save(). Com um handler, a escrita só falha; ignorar o sinal (`trap '' PIPE`) passaria aos filhos.
+trap : PIPE
 exec 3>&2; : > run_all.log; exec 2> >(tee run_all.log >&3); tee_pid=$!
 # O nome do ONNX da palavra (out/<nome>.onnx), lido do JSON dela só com a biblioteca padrão: o ww.py importa
 # módulos que o setup instala, e isto roda antes dele. Quem publica (WW_SAVE) ou copia a cabeça (WW_HEAD) o usa;

@@ -676,6 +676,21 @@ def test_o_log_do_run_so_e_copiado_depois_de_o_tee_acabar(tmp_path):
     assert open(os.path.join(destino, "run_all.log"), "rb").read() == run_log
 
 
+def test_tee_do_log_que_morre_nao_cala_o_failed_nem_o_save(tmp_path):
+    # O tee do run_all.log morto de fora (sai logo, ou depois da linha inicial): o script escrevia no stderr sem
+    # leitor e morria de SIGPIPE, sem FAILED no stage.txt e sem save(). O die (WW_CACHE sem work.tar) e o on_err
+    # (o eval que falha) têm que terminar com FAILED, no stage.txt da execução e no WW_SAVE.
+    for i, tee in enumerate(("exit 0\n", "IFS= read -r linha\nexit 0\n")):
+        for modo, extra in (("die", {"cache": str(tmp_path / "sem-cache")}), ("on_err", {"fail": "ww.py eval"})):
+            base, destino = str(tmp_path / f"run-{i}-{modo}"), str(tmp_path / f"save-{i}-{modo}")
+            montar(base)
+            escrever(os.path.join(base, "bin", "tee"), "#!/usr/bin/env bash\n" + tee)
+            r = rodar(base, save=destino, log="run.log", **extra)
+            assert r.returncode == 1, (i, modo, r.returncode)
+            assert stages(base)[-1].split(" ", 1)[1].startswith("FAILED"), (i, modo)
+            assert "FAILED" in open(os.path.join(destino, "stage.txt"), encoding="utf-8").read(), (i, modo)
+
+
 def test_nome_da_palavra_que_nao_e_texto_valido_nao_vira_nome_de_arquivo(tmp_path):
     # `"name": 123` e `"name": "modelo\n"` o ww.py recusa. O script lê o nome antes dele, só com a biblioteca
     # padrão: 123 virava "123", e o fim de linha de "modelo\n" era cortado pela substituição de comando. Com um
