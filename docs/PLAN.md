@@ -1687,16 +1687,16 @@ The text is ready to send as it is.
     - [ ] The mount stayed up at every ping after the tab closed, for at least 2 h.
     - [ ] The runtime stayed alive for the whole block.
     - [ ] Either the delete worked and the list of runtimes was empty, or the owner's delete is recorded.
-    - [ ] `data.log` has progress lines (`dl` while downloading, `x` while extracting), one `sha256` line per archive, the four markers (six `complete` lines, FLEURS has three), `dados ok` and `libri_files` above 0.
+    - [ ] `data.log` has progress lines (`dl` while downloading, `x` while extracting), at least one `sha256` line per archive, the four markers (six distinct `complete` lines, FLEURS has three; a restart prints them again, so count `grep ' complete ' data.log | cut -d' ' -f2- | sort -u | wc -l` = 6), `dados ok` and `libri_files` above 0.
     - [ ] All four tars passed the Drive check.
     - [ ] The record has the MUSAN download time and average rate, the Drive write rate (bytes ÷ seconds, from the `cp` start to the last checksum match), whether the flush worked, and the CPU runtime hours (**counted apart from the T4 hours**; see the hours below).
   - **Stop rules for block D:**
-    - **Stalled:** no `dl` or `x` line for 5 min, or the same byte count for 10 min. Kill and restart the same command with `>>` in place of `>` (a `>` would erase the `sha256` and `complete` lines of the archives already done); F-02 resumes, and a finished archive is only checked and extracted.
+    - **Stalled:** no `dl`, `x` or `download falhou` line for 5 min, or the same byte count for 10 min. A dead mirror prints a `download falhou` line at most every 80 s, and these count. This rule applies until the last `complete` line: after it only `libri_files:` and, up to 3 min ‡ later, the `split:` line are printed (the split reads the length of every MLS reader's files), so there the rule is the run's total CPU time (from the ping) growing by less than 60 s in 10 min. Kill and restart the same command with `>>` in place of `>` (a `>` would erase the `sha256` and `complete` lines of the archives already done); F-02 resumes, and a finished archive is only checked and extracted.
     - **Too slow:** a 20-min average below 0.3 MB/s. Same restart, which opens a new connection.
     - **Too many restarts:** after 3 restarts for one source, stop.
     - **Too long:** the runtime has run more than 4 h (twice the estimate). Stop.
     - **Mount lost:** no remount within 60 min. Stop.
-    - **BLOQUEIO from `ww.py data`** (floors, MUSAN slice, LibriSpeech): stop, and pass the message up unchanged.
+    - **BLOQUEIO from `ww.py data`** (floors, MUSAN slice, LibriSpeech, disk full): stop, and pass the message up unchanged.
 - **Block S2, then R0, in the same T4 runtime.**
   1. Owner steps, flow B, **T4 GPU, standard RAM** (flow A instead if block D showed that flow B fails). Attach as in block D. `nvidia-smi` must show a T4. Record `nproc`: G0 uses the rates measured on this machine.
   2. Upload the bundle and check out the SHA.
