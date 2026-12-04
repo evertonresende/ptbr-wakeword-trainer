@@ -1703,7 +1703,7 @@ The text is ready to send as it is.
   2. Upload the bundle and check out the SHA.
   3. **Restore the data:** `cp` the four tars and their `.sha256` files from `$DRV/data/` to a local folder; `sha256sum -c` on each (any mismatch: stop); `tar -xf … -C $RUN`; check the four markers; time the restore.
   4. **S2:** `WW_SMALL=1 WW_SAVE=<local>/r0-smoke-<UTC date>-2 nohup bash colab/run_all.sh > run.log 2>&1 &`, with every other `WW_*` variable and `GEN_PARTS` unset.
-  5. **S2 acceptance:** step 2 of the runner steps below, unchanged, plus: `data.log` has no `dl` line and prints the markers of the four sources (six `complete` lines: FLEURS has three); `feats.log` has a per-source line for LibriSpeech; the MUSAN note layout and the `musan` entry of `split.json` are written down; the S2 save folder was copied to `$DRV/r0-smoke-<date>-2/` and passed the Drive check, without unmounting. If any of these fails, stop and open an `F-xx`; delete the runtime after the Drive check of what exists.
+  5. **S2 acceptance:** step 2 of the runner steps below, unchanged, plus: `data.log` has no `dl` line and prints the markers of the four sources (six `complete` lines: FLEURS has three); `feats.log` has a per-source line for LibriSpeech; the MUSAN note layout and the `musan` entry of `split.json` are written down; the S2 save folder was copied to `$DRV/r0-smoke-<date>-2/` and passed the Drive check, without unmounting; E1 and E2 (below) ran once as their smoke and wrote their three files. If any of these fails, stop and open an `F-xx`; delete the runtime after the Drive check of what exists.
   6. **G0:** project R0's hours from S2's measured rates, scaled to R0's amounts:
 
      | Part | Projection |
@@ -1721,7 +1721,36 @@ The text is ready to send as it is.
   9. **G1, at `gen`:** `data` took at most 0.25 h, and `libri_files` is above 0. Project R0 as the time so far + 6.1–7.4 h ‡. Over 10 h: stop; only about 0.1 h is lost.
   10. **G2, when the `feats speech:` line appears:** if its seconds are more than 1.5 × 5,225 s (v1's real-speech part, T25), the projection may pass 10 h. Report it to the owner at once and **keep running unless told to stop**. From the end of `feats` on, slowness alone is never a reason to stop: finishing costs less than any rerun.
   11. **When `stage.txt` shows `bench`:** copy `work.tar`, `test.tar` and their `.sha256` files to `$DRV/r0-<date>/` (`.tmp` first, then `mv`), and start the Drive check. Both tars are complete by then, because the pack after `eval` ends before `st bench`.
-  12. **At `ALLDONE`:** copy the rest of the save folder without overwriting; Drive check on every file; `drive.flush_and_unmount()`; delete the runtime.
+  12. **At `ALLDONE`:** copy the rest of the save folder without overwriting, `pip_freeze.txt`, `gpu_stack.txt` and `models.sha256` included; Drive check on every file; `drive.flush_and_unmount()`; delete the runtime.
+  - **E1 and E2: facts that die with the runtime (added 2026-12-04, from the release plan; not run).** E1 saves the Python environment and the GPU stack. E2 saves the sha256 of the voice files, of the feature models and of the Hub files that made the clips (Kokoro), with the Hub revision. A release needs them, and nothing can recreate them once the runtime is deleted. The commands print relative names only, so no machine path enters the files.
+    - **When:**
+      - S2: once, after its `ALLDONE`, in the same runtime, as the smoke of both. A failure is an `F-xx` and is fixed before R0 starts.
+      - R0: when `stage.txt` shows `feats`. `gen` has ended by then, so the Hub cache holds every voice pack that made the clips, and the steps stay away from the end of a run that may be near the hour ceiling.
+      - Every later run that trains a head (R1, R2, R3): E1 only, after `setup`. Any of them may give the published head. In R1 and R2 the clips come from R0's `work.tar`, so hashes taken there would describe files that made no clip. E2 runs again only in R3, for the cloning model (T26).
+    - **Where:** in the run folder, under names the scripts never use (`pip_freeze.txt`, `gpu_stack.txt`, `models.sha256`). They go to the Drive with the rest (step 12), with the Drive check.
+    - **E1, environment:**
+      ```bash
+      python -m pip freeze > pip_freeze.txt
+      { nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
+        python -c 'import torch; print("torch_cuda", torch.version.cuda, "cudnn", torch.backends.cudnn.version())'
+      } > gpu_stack.txt
+      grep -n '@' pip_freeze.txt || echo "no URL lines"   # a VCS or file URL line is checked by hand before any publication
+      ```
+    - **E2, hashes of the voice, feature-model and Hub files:**
+      ```bash
+      sha256sum voices/* models/* > models.sha256
+      python - >> models.sha256 <<'PY'
+      import hashlib
+      from huggingface_hub import scan_cache_dir
+      for repo in scan_cache_dir().repos:
+          for rev in repo.revisions:
+              print("hub", repo.repo_id, rev.commit_hash)
+              for f in sorted(rev.files, key=lambda f: str(f.file_path)):
+                  h = hashlib.sha256(open(f.blob_path, "rb").read()).hexdigest()
+                  print(h, f.file_path.relative_to(rev.snapshot_path))
+      PY
+      ```
+    - **Not verified:** the attribute names of `scan_cache_dir` (`repos`, `revisions`, `commit_hash`, `files`, `file_path`, `blob_path`, `snapshot_path`) are from memory of `huggingface_hub`; S2 is the check. Neither command block has run anywhere.
   - **Stop rules for S2 and R0** (they replace the 1.5 h limit and the 20-min "no new log line" rule):
     - **Stuck:** all of these hold for 20 min: the stage log, `work/` and `out/` have not changed; the run's total CPU time grew by less than 60 s; GPU use was 0 % at 3 samples. Then a stack dump and stop. A slow run whose CPU time keeps growing is not stuck.
     - **Gates:** G0, G1 and G2 above.
@@ -1743,6 +1772,7 @@ The text is ready to send as it is.
   - [ ] `work.tar` and `test.tar` passed the Drive check, and the Drive `sha256Checksum` of each is written in this task.
   - [ ] The R0 numbers are written in this task, with the command, the date and the machine.
   - [ ] From R0's `feats.log` (T21), the speech pass's MLS file count and MLS part, and its FLEURS train and LibriSpeech parts, are written in this task, for T25's re-estimate (T25, step 3).
+  - [ ] E1 and E2 ran in S2 and in R0, and `pip_freeze.txt`, `gpu_stack.txt` and `models.sha256` of each passed the Drive check. The `grep` line of E1 printed `no URL lines`, or its lines were checked by hand.
   - [ ] The T24 total is written: S1's 1.52 h + S2 + R0, from `stage.txt` and the runtime times, in T4 hours; the CPU runtime hours of block D are written apart.
   - [ ] Nothing was changed after the test numbers were seen.
 - **Not in scope:** tuning anything; T4 high-memory runtimes (they are eligible, but their `nproc` and cost per hour are not run: measure both before T25's R1).
@@ -1795,9 +1825,9 @@ The text is ready to send as it is.
   1. Local: the code above, with its tests; push; green CI.
   2. Smoke: `WW_SMALL=1 WW_DEV_ONLY=1 WW_MLS_TRAIN_FILES=all WW_MUSAN_TRAIN=1 WW_MINE=1`, with `WW_CACHE` set to R0's smoke folder and `WW_MINE_HEAD` to the head of R0's smoke, so the cache restore and the provenance drop run here first. It ends in `ALLDONE`, and `cache_drop:` lists `feat_speech.npy` only.
   3. Before R1, re-estimate it and write it here, from R0's speech-pass parts written in T24: R0's MLS part × R1's MLS file count (every MLS file of the training readers, R0's `work/split.json`) ÷ R0's MLS file count (its `feats.log`), plus R0's FLEURS train and LibriSpeech parts, which R1 spends again unscaled, plus R1's other parts. Only then apply the limit: block 1 = T24's smoke and R0 (from their `stage.txt`) + this task's smoke + that R1 estimate + R2's 1.5 h ‡. If block 1 passes the ≈ 13 h approved in D4, R1 waits for the owner (BLOQUEIO).
-  4. R1: `WW_DEV_ONLY=1 WW_MLS_TRAIN_FILES=all WW_MUSAN_TRAIN=1 WW_CACHE=<R0's save folder>`. `run_info.txt` must have `cache_drop: feat_speech.npy`.
+  4. R1: `WW_DEV_ONLY=1 WW_MLS_TRAIN_FILES=all WW_MUSAN_TRAIN=1 WW_CACHE=<R0's save folder>`. `run_info.txt` must have `cache_drop: feat_speech.npy`. Run E1 (T24) in this run, after `setup`, and copy `pip_freeze.txt` and `gpu_stack.txt` with the rest.
   5. Choose between R0 and R1 by the protocol's rule, and write it here.
-  6. R2: the chosen recipe plus `WW_MINE=1`, with `WW_DEV_ONLY=1`, `WW_CACHE` set to the chosen run's save folder (`cache_drop:` empty) and `WW_MINE_HEAD` to its `head.pt`. Choose between R2 and the winner of step 5, and write it here.
+  6. R2: the chosen recipe plus `WW_MINE=1`, with `WW_DEV_ONLY=1`, `WW_CACHE` set to the chosen run's save folder (`cache_drop:` empty) and `WW_MINE_HEAD` to its `head.pt`. Run E1 (T24) in this run too. Choose between R2 and the winner of step 5, and write it here.
 - **Acceptance:**
   - [ ] Tests: `all` takes every file of the training readers and none of a held-out reader; the MUSAN train slice shares no file with the dev and test slices; `mine` keeps only windows ≥ 0.5 and opens no dev or test file (synthetic features and a fake scorer); the defaults give R0's file lists.
   - [ ] Batch tests (fake feature arrays): every batch has 256 positives and 1,024 negatives (256 `neg`, 128 `sent`, 64 `noise` and 576 `speech` slots), in R0, R1, R2 and R1 + R2. The 576 slots are 576 `feat_speech` (R0); 64 `feat_musan` + 512 `feat_speech` (R1); 128 `feat_mined` + 448 `feat_speech` (R2 on R0); 128 + 64 + 384 (R2 on R1). With an empty `feat_mined.npy`, the batch is the mix without mining, and nothing fails.
@@ -1834,7 +1864,7 @@ The text is ready to send as it is.
 - **Steps:**
   1. Local: the code, the tests and the licence rows; push; green CI.
   2. Smoke: `WW_SMALL=1 WW_DEV_ONLY=1`, with cloning on and the draw seed 1203, run as `timeout 36m bash colab/run_all.sh` (36 min = 2 × its 0.3 h ‡). It measures the seconds per clip, and that number replaces the 1.5 s ‡ below. The cloning stops here, and the reason is written here (D3's fallback), if the smoke fails, hits the time limit, or measures more than 3.0 s per clip (2 × the 1.5 s ‡, the same factor as "every ‡ doubles" in the totals).
-  3. R3: `WW_DEV_ONLY=1` on the recipe that T25 chose, plus the cloned voices, with `WW_CACHE` set to the chosen run's save folder. `cache_drop:` must list `feat_neg.npy` and `feat_pos.npy` only: their clip files gained the clone files, and the TTS clip files are untouched (T22's table).
+  3. R3: `WW_DEV_ONLY=1` on the recipe that T25 chose, plus the cloned voices, with `WW_CACHE` set to the chosen run's save folder. `cache_drop:` must list `feat_neg.npy` and `feat_pos.npy` only: their clip files gained the clone files, and the TTS clip files are untouched (T22's table). Run E1 and E2 (T24) in this run, E2 once `gen` has ended, because R3 loads the cloning model.
   4. Keep or drop R3 by the protocol's rule, and write it here.
 - **Acceptance.** The boxes depend on how far T26 gets; the task records which case it is.
   - **Skipped before any work** (D3, O1 or block 2 missing): the reason is written here; no clone or Common Voice path ran in any run; T27 uses the best of R0–R2 and builds no supplementary stream.
