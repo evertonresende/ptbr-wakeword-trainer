@@ -310,7 +310,7 @@ def _pacote_falso(monkeypatch, tmp_path):
     return pkg / "resources" / "models"
 
 
-def test_link_models_troca_um_link_velho_e_cria_a_pasta(monkeypatch, tmp_path):
+def test_link_models_troca_um_link_velho(monkeypatch, tmp_path):
     res = _pacote_falso(monkeypatch, tmp_path)
     nova = tmp_path / "nova"
     nova.mkdir()
