@@ -196,13 +196,6 @@ def compare_curves(ca, cb, pick):
             "curve_points_differ": sum(key(x) != key(y) for x, y in zip(ca, cb))}
 
 
-def verdict(c1, c2, c4_ok, c5_ok, tol=TOL):
-    """FAIL: C4 ou C5 falha. BLOQUEIO: C4 e C5 passam e C1 ou C2 passa de `tol`. PASS: os quatro."""
-    if not (c4_ok and c5_ok):
-        return "FAIL"
-    return "PASS" if max(c1, c2) <= tol else "BLOQUEIO"
-
-
 # ---------------------------------------------------------------- build (torch + TensorFlow; sem execução)
 def torch_mel():
     import torch

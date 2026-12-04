@@ -220,14 +220,6 @@ def test_curvas_iguais_e_curvas_que_mudam_o_ponto():
     assert cc.compare_curves([_ponto(0.5, 1, 0.9, 0.9)], [_ponto(0.5, 1, 0.9, 0.9)], _pick)["same_pick"]  # sem ponto válido nos dois
 
 
-def test_veredito():
-    assert cc.verdict(5e-5, 1e-6, True, True) == "PASS"
-    assert cc.verdict(2e-4, 1e-6, True, True) == "BLOQUEIO"  # C1 acima, C4 e C5 passam
-    assert cc.verdict(5e-5, 3e-4, True, True) == "BLOQUEIO"
-    assert cc.verdict(5e-5, 1e-6, False, True) == "FAIL"
-    assert cc.verdict(2e-4, 1e-6, True, False) == "FAIL"
-
-
 def _fake_run(monkeypatch, st):
     """O caminho devgate -> c5 com torch e as curvas falsos: só a decisão do `c5` roda de verdade."""
     import types
