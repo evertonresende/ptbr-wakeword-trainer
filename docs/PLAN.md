@@ -1396,7 +1396,7 @@ T29 clean feature chain: step 1 (local) any time; step 2 (CPU runtime) after R0'
 | T26 | R3: more timbres by voice cloning | GPU, DONO | T25, D3, O1, D4 block 2 | 4 h | ≈ 6.0 h ‡ (smoke 0.3 h ‡, R3 5.7 h ‡) |
 | T27 | Final: best dev recipe, test #2, export, bench | GPU, DONO | T25, T26 (done or skipped), D4 block 2 | 1.5 h ‡ | ≈ 2.1 h (1.4 h †, 0.7 h ‡; + 0.5 h ‡ if R3 won; + 0.1 h ‡ if T29 passed) |
 | T28 | RESULTS, README, claims audit, leak checks | none | T27 | 3.5 h ‡ | — |
-| T29 | Clean feature chain: build, check, and use in T27 | GPU, DONO | step 1: none; step 2: T24 | 6 h ‡ | 0 h of T4; ≈ 1.2–1.6 h ‡ of CPU runtime counted apart (T29) |
+| T29 | Clean feature chain: build, check, and use in T27 | DONO | step 1: none; step 2: T24 | 6 h ‡ | 0 h of T4; ≈ 1.2–1.6 h ‡ of CPU runtime counted apart (T29) |
 
 - Colab is a T4 GPU runtime, the type every v1 run used. Its bottleneck is the CPU: `feats` took 2h00m42s in T07.
 - † = derived from a rate that v1 measured; each task shows how. ‡ = an assumption: a Colab one is replaced by the task's first smoke or run that measures it; the local hours are all the planner's assumptions (‡).
@@ -1439,7 +1439,7 @@ T29 clean feature chain: step 1 (local) any time; step 2 (CPU runtime) after R0'
   - Block 2: T26 and T27, decided later from the dev numbers of R0–R2.
   - This stops the spend if R0 already shows that the protocol costs too much.
 - **Decision (2026-12-01):** to the question "Começo a wake word v2 agora?", the owner answered "Sim, local + Colab bloco 1". The local tasks and block 1 (≈ 13 h of T4) are approved.
-- **Block 2** (T26 and T27, the final run) goes back to the owner before it runs, with the dev numbers of R0–R2. T29's CPU runtime (≈ 1.2–1.6 h ‡, at most 2 h) is in neither block, so it also needs the owner's approval. That approval is not recorded yet.
+- **Block 2** (T26 and T27, the final run) goes back to the owner before it runs, with the dev numbers of R0–R2. T29's CPU runtime (≈ 1.2–1.6 h ‡, at most 2 h) is in neither block, so it also needs the owner's approval. That approval was given on 2026-12-04 (T29's dated note).
 - **Gate:** DONO (block 1 decided; block 2 pending).
 
 ## O1 and O2. Owner actions (pending)
@@ -1966,7 +1966,7 @@ The text is ready to send as it is.
   - **BLOQUEIO-T29-1** (may training use features computed by the upstream files?). The owner answered "sim". Training may use features computed by the upstream files, if T29 shows that the clean files give the same features and the same dev results. So R0 does not wait for T29 and does not change.
   - **T29's new scope, and T27's official pass on the clean files.** The planner's recommendation, applied under the owner's authorization, as in D2 and D3. The owner did not pick an option.
   - **Release, BLOQUEIO-1, option A** (publish only the head under Apache 2.0, without the two upstream feature files). The planner's recommendation, applied under the owner's authorization. Option C (the head plus the clean files, Apache 2.0 throughout) goes to the owner at D5, if T29 and T27's gate pass. D5 and the publication task (T30) are not in this plan yet: the release stays the owner's act, and W5 holds.
-  - **Not decided:** the CPU runtime of step 2 (up to 2 h, outside blocks 1 and 2; D4). The approval is not recorded yet, and step 2 waits for it.
+  - **T29's CPU runtime** (step 2, up to 2 h, outside blocks 1 and 2; D4). The owner was told on 2026-12-04 that step 2 uses up to 2 h of CPU runtime, counted apart from the T4 hours, and answered "sim". The planner's recommendation, applied under the owner's authorization.
 - **Goal:** the two shared feature models, rebuilt only from sources that allow commercial use, as drop-in files, with proof that a trained head gives the same numbers on them.
 - **Why this changes what T29 was.** The 2026-12-01 text gave two numbers and a note: no file was kept, nothing reached `wake.json`, and no trained head was scored on the clean chain. A release that is open all the way down needs the files themselves, a check of the trained head on the dev set, and a test number measured on the files that get published. If the checks pass, no retraining is needed: the features are the same numbers at float32 and storage precision.
 - **Files:** `clean_chain.py` (new, next to `diag.py`) and `tests/test_clean_chain.py` (new). `ww.py`, `export_tflite.py` and `colab/run_all.sh` do not change, so step 1 can run beside T25. `wake.json` changes only in its sha256 values, which T27 writes by itself.
@@ -1997,7 +1997,7 @@ The text is ready to send as it is.
 - **Wav:** 180 s from R0's dev base shard 0: `python -c "import ww, export_tflite as ex; ex.sample('clean/check_dev.wav', src=ww.stream_shard_path('val', 0))"`. Never a test shard (protocol).
 - **Steps:**
   1. **Local, done in the commit that adds the two files (2026-12-04):** `clean_chain.py` and its test. The numpy part has tests (the mel and its floor, the kernel centring, the archive size and hash in both outcomes, the names and shapes of the archive's variables, the three chunkings, the float16 step, the curve comparison and the verdict). **Not run:** `build`, `check`, `devcheck` and `devgate`, the code that uses torch, TensorFlow and onnxruntime; the first run is step 2. At the time of that commit it is not pushed, and CI has not run on it. T24's runtimes keep the SHA written for block D, even if this push lands first.
-  2. **Colab, any time after R0's `work.tar` passed its Drive check and before T27** (waits for the owner's approval of the CPU runtime): a CPU runtime with AVX, with the owner steps of T24 (flow B, CPU), the T24 rules for every block (bundle, pings, Drive check, handover folder), and this task's SHA.
+  2. **Colab, any time after R0's `work.tar` passed its Drive check and before T27**: a CPU runtime with AVX, with the owner steps of T24 (flow B, CPU), the T24 rules for every block (bundle, pings, Drive check, handover folder), and this task's SHA.
      1. Toolchain first, 30 min at most: `colab/setup.sh`, then TensorFlow (as T08) and torch; `build` on a scratch folder. If it fails: stop, delete the runtime, BLOQUEIO with the error. A fix is an `F-xx`: a local test first, then step 2 again.
      2. `build clean/ <the archive address in THIRD_PARTY.md, with the https scheme in front>`.
      3. Restore R0's `work.tar` from the Drive, check its sha256 against T24's, and untar it. Take R0's `head.pt`, `<name>.onnx` and `report.json` from R0's save folder.
