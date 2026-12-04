@@ -194,3 +194,43 @@ def test_veredito():
     assert cc.verdict(5e-5, 3e-4, True, True) == "BLOQUEIO"
     assert cc.verdict(5e-5, 1e-6, False, True) == "FAIL"
     assert cc.verdict(2e-4, 1e-6, True, False) == "FAIL"
+
+
+def _fake_run(monkeypatch, st):
+    """O caminho devgate -> c5 com torch e as curvas falsos: só a decisão do `c5` roda de verdade."""
+    import types
+    import ww
+
+    class Net:
+        def load_state_dict(self, sd):
+            pass
+
+        def eval(self):
+            pass
+
+    fake_torch = types.SimpleNamespace(load=lambda fn: {})
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setattr(ww, "build_head", lambda: Net())
+    monkeypatch.setattr(ww, "load_stream", lambda split: st)
+    # a "curva" depende só do valor do embedding do início: o ponto some se o embedding mudar muito
+    monkeypatch.setattr(ww, "curves", lambda net, s: [_ponto(0.5, 1, 0.9, 0.3 if abs(float(s["emb"][0, 0]) - 1) < 0.5 else 0.9)])
+    monkeypatch.setattr(ww, "pick", _pick)
+
+
+def test_devgate_aceita_um_passo_de_float16_e_recusa_o_resto(monkeypatch, tmp_path, capsys):
+    st = {"emb": np.ones((4, 96), np.float32), "times": np.arange(4.0)}
+    _fake_run(monkeypatch, st)
+    ok = tmp_path / "ok.npy"
+    np.save(ok, st["emb"].astype(np.float16))
+    assert cc.cmd_devgate("head.pt", str(ok)) is True
+    assert "C5 pass" in capsys.readouterr().out
+    um_passo = st["emb"].astype(np.float16) + np.spacing(np.float16(1.0))
+    um = tmp_path / "um.npy"
+    np.save(um, um_passo)  # difere por um passo de float16 em todo elemento: ainda vale
+    assert cc.cmd_devgate("head.pt", str(um)) is True
+    longe = tmp_path / "longe.npy"
+    np.save(longe, st["emb"].astype(np.float16) * 2)
+    assert cc.cmd_devgate("head.pt", str(longe)) is False
+    forma = tmp_path / "forma.npy"
+    np.save(forma, np.ones((3, 96), np.float16))
+    assert cc.cmd_devgate("head.pt", str(forma)) is False
