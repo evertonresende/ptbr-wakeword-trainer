@@ -205,6 +205,7 @@ def test_perto_de_zero_vale_o_limite_absoluto():
     assert cc.f16_diff(f(-1e-5), f(1e-5))[:2] == (1, 0)  # troca de sinal
     assert cc.f16_diff(f(1e-3), f(1.2e-3))[:2] == (1, 1)  # 2e-4 passa do limite
     assert cc.f16_diff(f(1.0), f(np.nan))[:2] == (1, 1)  # NaN conta como além
+    assert cc.f16_diff(f(0.9990234375), f(1.0))[:2] == (1, 0)  # o passo do limite é o de 1,0, o maior dos dois
 
 
 def test_float32_a_ate_tol_fica_dentro_depois_do_float16():

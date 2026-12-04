@@ -2156,7 +2156,10 @@ def test_sample_do_smoke_le_o_fixture_inteiro(monkeypatch, tmp_path):
                  shard_s=60)
     assert len(ww.stream_shard_files("fixture")) == 2
     dst = os.path.join(str(tmp_path), "check.wav")
+    lidos, carrega = [], ww.load_stream
+    monkeypatch.setattr(ww, "load_stream", lambda split, **kw: lidos.append(split) or carrega(split, **kw))
     usadas = ex.sample(dst, small=True)
+    assert lidos == ["fixture"]  # o smoke nunca lê o teste
     assert sorted(u["kind"] for u in usadas) == ["neg"] * 5 + ["pos"] * 5
     # A execução completa segue com o shard 0 do teste e nada mais: ali faltam as parecidas.
     with pytest.raises(SystemExit, match="5 falas 'neg'"):
