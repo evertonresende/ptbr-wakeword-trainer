@@ -32,7 +32,7 @@ Read on 2026-11-28 from upstream `main` at commit `368c037` (github.com/dscripka
 - README, "Model Architecture", on `melspectrogram`: "an ONNX implementation of Torch's melspectrogram function with fixed parameters is used".
 - The same section, on `embedding_model`: "This model is provided by Google as a TFHub module under an Apache-2.0 license. For openWakeWord, this model was manually re-implemented", and it "gains its strong performance from extensive pre-training on large amounts of data".
 - `notebooks/converting_google_speech_embedding_model.ipynb` copies the weights of Google's model into that re-implementation: `reimplemented_model.set_weights(embedding_model.get_weights())`.
-- Google's `speech_embedding` model on Kaggle (`google/speech-embedding`, TensorFlow1, version 1) lists its licence as Apache 2.0: www.kaggle.com/models/google/speech-embedding. The README's TF Hub link now returns 404.
+- Google's `speech_embedding` model on Kaggle (`google/speech-embedding`, TensorFlow1, version 1) lists its licence as Apache 2.0: www.kaggle.com/models/google/speech-embedding. The README's TF Hub link now returns 404. The archive that T29 converts (1,336,273 bytes, sha256 `0f626c42009c1eb916401b7b2800229a211e43100115bc591b9afbf1b60da27f`) downloads from tfhub.dev/google/speech_embedding/1?tf-hub-format=compressed, which redirects to it (read 2026-12-04).
 
 **What the sources do not say**
 
