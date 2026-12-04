@@ -338,3 +338,12 @@ def test_link_models_recusa_um_arquivo_de_verdade(monkeypatch, tmp_path):
         cc._link_models(str(tmp_path))
     assert (res / "embedding_model.onnx").read_bytes() == b"do pacote"
     assert not os.path.islink(res / "embedding_model.onnx")
+
+
+def test_devgate_recusa_curvas_sem_ponto_de_operacao(monkeypatch, tmp_path, capsys):
+    st = {"emb": np.full((4, 96), 5.0, np.float32), "times": np.arange(4.0)}  # o falso só tem ponto perto de 1
+    _fake_run(monkeypatch, st)
+    npy = tmp_path / "igual.npy"
+    np.save(npy, st["emb"].astype(np.float16))  # embeddings iguais, mas sem ponto de operação nos dois
+    assert cc.cmd_devgate("head.pt", str(npy)) is False
+    assert "C5 FAIL" in capsys.readouterr().out

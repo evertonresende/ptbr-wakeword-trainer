@@ -443,7 +443,7 @@ def c5(head_pt, st, clean16, times_equal=True):
           f"tempos iguais: {'sim' if times_equal else 'FALHOU'}")
     print(f"C5 ponto de operação: guardado {r['pick_a']}, limpo {r['pick_b']}; mesmo ponto: {r['same_pick']}, "
           f"mesmas contagens: {r['same_counts']}; outros pontos da curva que diferem: {r['curve_points_differ']}")
-    ok = beyond == 0 and times_equal and r["same_pick"] and r["same_counts"]
+    ok = beyond == 0 and times_equal and r["same_pick"] and r["same_counts"] and r["pick_a"] is not None  # sem ponto nos dois, nada foi comparado
     print("C5", "pass" if ok else "FAIL")
     return ok
 
