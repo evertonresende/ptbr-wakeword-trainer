@@ -78,7 +78,7 @@ def test_escala_mel_linear_ate_1_khz_e_log_acima():
 
 def test_cada_filtro_mel_tem_area_1_em_hz():
     area = cc.mel_matrix().sum(1) * cc.SR / cc.N_FFT  # soma × largura de um bin
-    assert area.shape == (32,) and np.allclose(area, 1.0, rtol=0.05)
+    assert area.shape == (32,) and np.allclose(area, 1.0, rtol=0.02)
 
 
 def test_constantes_da_rede_do_notebook_de_origem():
