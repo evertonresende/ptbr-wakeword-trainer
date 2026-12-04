@@ -1361,7 +1361,8 @@ T19 freeze (done) ─> T20 metrics ─> T21 dev/test negatives ─> T22 cache + 
   ─> T24 smoke, then R0 = test #1 ─> T25 smoke, then R1, then R2 (dev only)      [block 1: approved, D4]
   ─> the owner, with the dev numbers of R0–R2                                    [block 2: D4]
   ─> T26 smoke, then R3 (dev only; only with D3 + O1) ─> T27 final = test #2 ─> T28 docs + leak checks
-T29 clean-chain check: any time; its Colab part needs the owner's approval
+T29 clean feature chain: step 1 (local) any time; step 2 (CPU runtime) after R0's work.tar is on the Drive and before T27, with the owner's approval;
+  if it passes, T27 runs its official pass on the clean files (T27, step 1b)
 ```
 
 | Step | Tasks | Can run in parallel |
@@ -1371,7 +1372,8 @@ T29 clean-chain check: any time; its Colab part needs the owner's approval
 | 3 | T25 | no (R2 mines with the head that won between R0 and R1) |
 | 4 | T26 (only with D3, O1 and block 2), then T27 (block 2) | no |
 | 5 | T28 | no |
-| any time | T29 | yes (it shares no file with T20–T28 until its report) |
+| any time | T29, step 1 | yes (it adds two new files and edits no file that T20–T28 edit) |
+| after R0, before T27 | T29, step 2 | yes, on its own CPU runtime (the owner's approval first) |
 
 **Smokes.** One `WW_SMALL=1` run before each new code path reaches a full run: in T24 (the code of T20–T23), in T25 (R1, R2 and the cache restore) and in T26 (cloning). Each runs the final evaluation path on its fixture, never on the test (protocol). Each is about 0.3 h ‡ (T06's smoke took 15.7 min †, but on none of the v2 paths), except T24's S2, about 0.7–0.8 h ‡, because it also restores the downloaded data from the Drive (T24). Each smoke checks that it touched its new paths; a smoke that skips them counts as failed. `WW_TEST_CACHE` (T22) needs R0's test cache, which no smoke makes, so it first runs in T27, and so does `WW_HEAD`, which only T27 uses; T22's stub tests cover both, and their two hash checks (T22) run first in T27, before it scores anything; the `WW_CACHE` check runs from T25's smoke on.
 
@@ -1392,13 +1394,13 @@ T29 clean-chain check: any time; its Colab part needs the owner's approval
 | T24 | R0: v1 recipe under the v2 protocol, test #1 | GPU | T20–T23 | 1 h + 3.5 h prep ‡ (F-02, F-03, F-T25a, P-01) | ≈ 8.4–9.8 h of T4 (S1 1.52 h [run]; S2 0.68–0.83 h ‡; R0 6.18–7.47 h ‡), + ≈ 2.2–2.6 h ‡ of CPU runtime counted apart (T24) |
 | T25 | R1 more negatives, then R2 hard-negative mining | GPU | T24 | 3 h | ≈ 5.8 h ‡ (smoke 0.3 h ‡, runs 5.5 h ‡; R1's 4 h is provisional, T25) |
 | T26 | R3: more timbres by voice cloning | GPU, DONO | T25, D3, O1, D4 block 2 | 4 h | ≈ 6.0 h ‡ (smoke 0.3 h ‡, R3 5.7 h ‡) |
-| T27 | Final: best dev recipe, test #2, export, bench | GPU, DONO | T25, T26 (done or skipped), D4 block 2 | 1 h | ≈ 2.1 h (1.4 h †, 0.7 h ‡; + 0.5 h ‡ if R3 won) |
-| T28 | RESULTS, README, claims audit, leak checks | none | T27 | 3 h | — |
-| T29 | Clean feature chain check (optional, recommended) | GPU, DONO | — | 3 h | ≈ 0.5 h ‡ |
+| T27 | Final: best dev recipe, test #2, export, bench | GPU, DONO | T25, T26 (done or skipped), D4 block 2 | 1.5 h ‡ | ≈ 2.1 h (1.4 h †, 0.7 h ‡; + 0.5 h ‡ if R3 won; + 0.1 h ‡ if T29 passed) |
+| T28 | RESULTS, README, claims audit, leak checks | none | T27 | 3.5 h ‡ | — |
+| T29 | Clean feature chain: build, check, and use in T27 | GPU, DONO | step 1: none; step 2: T24 | 6 h ‡ | 0 h of T4; ≈ 1.2–1.6 h ‡ of CPU runtime counted apart (T29) |
 
 - Colab is a T4 GPU runtime, the type every v1 run used. Its bottleneck is the CPU: `feats` took 2h00m42s in T07.
 - † = derived from a rate that v1 measured; each task shows how. ‡ = an assumption: a Colab one is replaced by the task's first smoke or run that measures it; the local hours are all the planner's assumptions (‡).
-- Totals: local ≈ 32.5 h ‡ (29 h plus 3.5 h of T24 prep ‡; +3 h ‡ for T29). Colab ≈ 22.8–24.2 h of T4 = T24 8.4–9.8 (S1's 1.52 h [run] included, T24) + T25 5.8 + T26 6.0 + T27 2.6 (its 2.1 h plus 0.5 h ‡ of test clones, if R3 won); ≈ 16.3–17.7 h without T26 (8.4–9.8 + 5.8 + 2.1); +0.5 h ‡ for T29. T24 also uses ≈ 2.2–2.6 h ‡ of CPU runtime (block D), counted apart from the T4 hours. Block 1 (T24 + T25) ≈ 14.2–15.6 h ‡ against the ≈ 13 h approved in D4, with R1's 4 h ‡ provisional: T25 re-estimates it before R1 (step 3), and over the approved hours R1 waits for the owner. Before F-01 the ‡ parts added up to ≈ 14.2 h (T24 1.2, T25 5.8, T26 6.0, T27 1.2), and the "every ‡ doubles" estimate of about 35 h came from that sum; it was not redone for the new T24 rows (not run). The Common Voice supplementary streams (T26) are not in these totals: they cost about 3 min † per dev stream hour and 6 min † per test stream hour (T24's rates), and T26 sets their hours.
+- Totals: local ≈ 33.5 h ‡ (30 h plus 3.5 h of T24 prep ‡; +6 h ‡ for T29, which had 3 h ‡ before the dated note of 2026-12-04; T27 and T28 gained 0.5 h ‡ each for the clean chain). Colab ≈ 22.8–24.2 h of T4 = T24 8.4–9.8 (S1's 1.52 h [run] included, T24) + T25 5.8 + T26 6.0 + T27 2.6 (its 2.1 h plus 0.5 h ‡ of test clones, if R3 won); ≈ 16.3–17.7 h without T26 (8.4–9.8 + 5.8 + 2.1); +0.1 h ‡ for T27's gate if T29 passed (block 2). T29's own ≈ 1.2–1.6 h ‡ is a CPU runtime, counted apart as block D's is, and it is not in the T4 totals. T24 also uses ≈ 2.2–2.6 h ‡ of CPU runtime (block D), counted apart from the T4 hours. Block 1 (T24 + T25) ≈ 14.2–15.6 h ‡ against the ≈ 13 h approved in D4, with R1's 4 h ‡ provisional: T25 re-estimates it before R1 (step 3), and over the approved hours R1 waits for the owner. Before F-01 the ‡ parts added up to ≈ 14.2 h (T24 1.2, T25 5.8, T26 6.0, T27 1.2), and the "every ‡ doubles" estimate of about 35 h came from that sum; it was not redone for the new T24 rows (not run). The Common Voice supplementary streams (T26) are not in these totals: they cost about 3 min † per dev stream hour and 6 min † per test stream hour (T24's rates), and T26 sets their hours.
 - Local hours count the runner's work only, not the wait for Colab or reviews.
 
 ---
@@ -1437,7 +1439,7 @@ T29 clean-chain check: any time; its Colab part needs the owner's approval
   - Block 2: T26 and T27, decided later from the dev numbers of R0–R2.
   - This stops the spend if R0 already shows that the protocol costs too much.
 - **Decision (2026-12-01):** to the question "Começo a wake word v2 agora?", the owner answered "Sim, local + Colab bloco 1". The local tasks and block 1 (≈ 13 h of T4) are approved.
-- **Block 2** (T26 and T27, the final run) goes back to the owner before it runs, with the dev numbers of R0–R2. T29's Colab half hour is in neither block, so it also needs the owner's approval.
+- **Block 2** (T26 and T27, the final run) goes back to the owner before it runs, with the dev numbers of R0–R2. T29's CPU runtime (≈ 1.2–1.6 h ‡, at most 2 h) is in neither block, so it also needs the owner's approval. That approval is not recorded yet.
 - **Gate:** DONO (block 1 decided; block 2 pending).
 
 ## O1 and O2. Owner actions (pending)
@@ -1892,6 +1894,12 @@ The text is ready to send as it is.
 - **Files:** none in the repo during the run. The results go to `$WW_SAVE`; T28 commits the small text files.
 - **Steps:**
   1. Before the run, write here the recipe that T25 (and T26, if R3 ran) chose on dev with its variables, T26's case, the save folder of the chosen run, and the sha256 of its `head.pt` and `<name>.onnx`.
+  1b. **Clean chain (only if T29 passed; written here before the run).** On the T4 runtime, before `run_all.sh` (step 2):
+     1. Copy `DRV/clean-chain/` and check `SHA256SUMS`.
+     2. Untar only `work/stream_val*` from the chosen run's `work.tar` into a scratch folder.
+     3. Run `clean_chain.py devgate <chosen head.pt> DRV/clean-chain/clean/val_emb_clean.npy` there, after `sha256sum -c` of that file against its line in `SHA256SUMS`. It must print the same `pick()` and the same counts at it on both sets. If it does not, write "T27 runs on the upstream files" here and skip the next sub-step.
+     4. Copy the four clean files into `models/` under their upstream names, before `run_all.sh` starts (`fetch` skips files that exist).
+     If T29 failed or did not run, this step is skipped and T27 does not change.
   2. A full run without `WW_DEV_ONLY`, as T07, with the chosen run's variables as written in step 1 (`WW_MINE` and `WW_MINE_HEAD` too, if R2 won, so `cache_drop:` stays empty), with `WW_CACHE` and `WW_HEAD` set to the chosen run's save folder, and with `WW_TEST_CACHE` set to R0's (T22): for the base recipe (the chosen run's cached files and head) it mines, trains and rebuilds nothing, and it scores R0's test base stream. Its supplementary streams follow T26's recorded case, one case per run, and the head of `WW_HEAD` scores them all:
      - **T26 skipped before any work:** none, and T27 tries no Common Voice download.
      - **Cloning stopped at the smoke, or R3 ran and lost:** Common Voice on, cloning off. T27 tries the Common Voice download itself, whatever T26's smoke recorded about it, and makes no clone, since no kept recipe uses one. If the download works, T27 builds the Common Voice dev and test streams.
@@ -1906,6 +1914,8 @@ The text is ready to send as it is.
   - [ ] The target table is filled for this run: pass, goal or fail on each row that has a tier, and the real-voice row filled from O2 or `not run`.
   - [ ] The `bench.json` in `$WW_SAVE` lists the bytes of the three `.tflite` files, and each equals `stat -c %s` of that file in `$WW_SAVE`.
   - [ ] The sha256 values in `wake.json` match the files in `$WW_SAVE`.
+  - [ ] If T29 passed: the gate result of step 1b is written before the run. After `ALLDONE`, `ls -l` of the package's `resources/models` shows links to `models/`, and `sha256sum models/*.onnx` equals the clean `SHA256SUMS` (if the package held its own files, the record says which files the official pass used). The `wake.json` sha256 values equal the clean `SHA256SUMS`. `export.log` has `disparos iguais: sim`, now on the clean pair.
+  - [ ] The record says which chain each number used. The official streaming and the bench use the clean files if step 1b ran. The batch curves of the base streams read R0's stored embeddings, which come from the upstream files. A supplementary stream that T27 builds (Common Voice, clones) stores embeddings from the files in `models/` at that time.
   - [ ] The command, date, machine and SHA are written here. Nothing was changed after the test numbers were seen; a result below pass is reported as it is.
 - **Not in scope:** re-tuning after the test; a third test run.
 - **Test command:** `tail -1 stage.txt`, `grep 'disparos iguais' export.log`, `grep -E '^(head|onnx|cache|cache_drop|test_cache):' run_info.txt`, `sha256sum` of the three files that `wake.json` names, compared with its `sha256` values, and `stat -c '%n %s' "$WW_SAVE"/*.tflite`, compared with `bench.json` in `$WW_SAVE`.
@@ -1919,6 +1929,7 @@ The text is ready to send as it is.
   - the three cache packs (`work.tar` twice, `test.tar` once, T22) ≈ 0.1 h ‡;
   - `openwakeword.Model` pass ≈ 1.23 h: 1.196 h † + 0.033 h ‡ of windows, as T24;
   - export ≈ 0.02 h † (T08's 64 s);
+  - the clean-chain gate and the copy of its files (step 1b), only if T29 passed: ≈ 0.1 h ‡;
   - by T26's case (step 2): only if R3 won and the download worked, the 1,200 test clones ≈ 0.5 h ‡ (× 1.5 s ‡), a part no other case has; whenever Common Voice runs, about 3 min † per hour of dev stream built here and 6 min † per hour of test stream (T24's rates; T26 sets the hours), outside the totals. The Common Voice download is outside them too, and it is not measured yet: the first run that downloads it writes its duration apart, in its task.
 - **Gate:** GPU, DONO (block 2)
 - **Depends on:** T25, T26 (done or skipped), D4 block 2
@@ -1929,14 +1940,16 @@ The text is ready to send as it is.
 - **Files:**
   - `RESULTS.md`: a "jabuti v2" section with the target table, the R0 and final test numbers, the dev numbers of every run, and each choice;
   - `README.md`: what to expect, the "not run" list, the new variables and outputs;
-  - `THIRD_PARTY.md`: the rows from T21 and T26;
-  - `results/jabuti-v2/r0/` and `results/jabuti-v2/final/`: `report.json`, `run_info.txt`, `stage.txt`, `bench.json`, `wake.json`, copied as the runs wrote them. No `split.json`, reader list, Common Voice id or other private record of a run;
+  - `THIRD_PARTY.md`: the rows from T21 and T26; and, if T29 passed, a row for the clean files (Apache 2.0, the source row, the archive's size and sha256, "converted; see T29"). Its line 3 and the row for the upstream files say that the upstream files computed the training features and R0's test, and that the published chain is the clean one;
+  - `README.md`, the paragraph on the feature models: the same rewording, if T29 passed;
+  - `results/jabuti-v2/r0/` and `results/jabuti-v2/final/`: `report.json`, `run_info.txt`, `stage.txt`, `bench.json`, `wake.json`, copied as the runs wrote them (the final `wake.json` carries the clean sha256 values if T27's step 1b ran; the names stay, so the allow-list of `tests/test_results.py` does not change). No `split.json`, reader list, Common Voice id or other private record of a run;
   - `tests/test_results.py` (new);
   - this plan's records.
 - **Acceptance:**
   - [ ] Every number has its command, date and machine; what did not run says "not run".
   - [ ] The "not run" list is updated: real people stay "not run" unless O2 ran (and then counts only); a phone run stays "not run".
   - [ ] No model file, clone or Common Voice clip is committed (`git ls-files`).
+  - [ ] `RESULTS.md` names the chain (upstream or clean files) behind each number, as T27's record says. If T29 passed, `THIRD_PARTY.md`, the README and `wake.json` say the same.
   - [ ] `tests/test_results.py` reads every committed `results/jabuti-v2/*/*.json` and fails on any string, key or value, that is not on its allow-list (the report keys, the source names, the voice names of `ww.py`, `clone_<split>_<i>`, the file names in `wake.json`, sha256 values and the `phrase`), and on any list of integers (a reader list would be one). It is green, so the committed JSON holds counts and those labels only.
   - [ ] Claims audit as in T11. Checks 1–4 of T12 on `HEAD` give no hit outside the allowed cases, and the reviewer runs check 5.
   - [ ] `.venv/bin/python -m pytest -q` is green, and CI is green on the pushed tip.
@@ -1945,19 +1958,66 @@ The text is ready to send as it is.
 - **Gate:** none. Whoever pushes decides when (AGENTS.md).
 - **Depends on:** T27
 
-## T29. Clean feature chain check (optional, recommended)
+## T29. Clean feature chain: build, check, and use in T27
 
-- **Goal:** find out whether the two shared feature models can be rebuilt from sources with a clear licence.
-- **Files:** `clean_chain.py` (new, next to `diag.py`) and `tests/test_clean_chain.py` (new).
-- **Behavior:** rebuild the mel spectrogram as code, and convert Google's Apache 2.0 `speech_embedding` (Kaggle `google/speech-embedding`, cited in `THIRD_PARTY.md:34`). Compare both with the two openWakeWord files on a 3-min wav. The comparison is one function, tested on two small arrays.
+- **Dated note (2026-12-04, W1).** This text replaces the T29 text of 2026-12-01 and amends the v2 out-of-scope line on the clean chain. T29 now builds the clean files and checks them, and if every check passes, T27's official test pass runs on them (T27, step 1b). Runs touched: T27 only. R0–R3 do not change. The decisions behind it, with their origin:
+  - **T29 in the queue.** The owner's own decision, in the owner's words: "T29 sim".
+  - **BLOQUEIO-T29-1** (may training use features computed by the upstream files?). The owner answered "sim". Training may use features computed by the upstream files, if T29 shows that the clean files give the same features and the same dev results. So R0 does not wait for T29 and does not change.
+  - **T29's new scope, and T27's official pass on the clean files.** The planner's recommendation, applied under the owner's authorization, as in D2–D4. The owner did not pick an option.
+  - **Release, BLOQUEIO-1, option A** (publish only the head under Apache 2.0, without the two upstream feature files). The planner's recommendation, applied under the owner's authorization. Option C (the head plus the clean files, Apache 2.0 throughout) goes to the owner at D5, if T29 and T27's gate pass. D5 and the publication task (T30) are not in this plan yet: the release stays the owner's act, and W5 holds.
+  - **Not decided:** the CPU runtime of step 2 (up to 2 h, outside blocks 1 and 2; D4). The approval is not recorded yet, and step 2 waits for it.
+- **Goal:** the two shared feature models, rebuilt only from sources that allow commercial use, as drop-in files, with proof that a trained head gives the same numbers on them.
+- **Why this changes what T29 was.** The 2026-12-01 text gave two numbers and a note: no file was kept, nothing reached `wake.json`, and no trained head was scored on the clean chain. A release that is open all the way down needs the files themselves, a check of the trained head on the dev set, and a test number measured on the files that get published. If the checks pass, no retraining is needed: the features are the same numbers at float32 and storage precision.
+- **Files:** `clean_chain.py` (new, next to `diag.py`) and `tests/test_clean_chain.py` (new). `ww.py`, `export_tflite.py` and `colab/run_all.sh` do not change, so step 1 can run beside T25. `wake.json` changes only in its sha256 values, which T27 writes by itself.
+- **Source** (the planner's web read and a local run, both 2026-12-04):
+  - Embedding weights: the speech-embedding model of the Apache 2.0 row of `THIRD_PARTY.md`, TensorFlow1, version 1. Its official page lists Apache 2.0 [planner's web read]. The archive: 1,336,273 bytes, sha256 `0f626c42009c1eb916401b7b2800229a211e43100115bc591b9afbf1b60da27f`, and no licence or NOTICE file inside it. Any other size or hash: stop with BLOQUEIO (`build` checks it).
+  - **Address.** It is not written here: the orchestrator gives it to the operator, and `build` takes it as an argument. The old hub address in T15's record answers with this archive when `?tf-hub-format=compressed` is added (T15 saw 404 without it) [run: `curl -L` with a browser-like user agent, then `sha256sum`, local VM, 2026-12-04]. The same run on the new site's download address got 404 for a plain GET. From a Colab runtime: not run.
+  - **Mel recipe and layer layout:** the openWakeWord conversion notebook (Apache 2.0 code), cells 15 and 18–19.
+  - **What the archive holds** [run: a pure-Python decoder of the checkpoint index, written for the occasion and not committed, local VM, 2026-12-04]: 20 convolution kernels (the input kernel is `ZeroMeanConv2d`, then `Conv` to `Conv_18`) and 19 normalization layers (`BatchNorm` to `BatchNorm_18`, each with `beta`, `gamma`, `moving_mean` and `moving_variance`); the last convolution has none. The names and shapes are in `tests/test_clean_chain.py`, so a change in the archive fails a test.
+- **Licence reading** (the planner's, 2026-12-04; not legal advice):
+  - Apache 2.0 allows commercial use and the publication of a derived model, with no limit on the field of use. Verdict: not a BLOQUEIO.
+  - Residuals, none of them a block: (1) the archive has no licence file, so the licence comes from the official page, and the release's attribution must cite the page and the archive's sha256; (2) the page lists no training data, which is the same kind of residual as the voice model's in the release plan; (3) Apache §4(b): each converted file must carry a notice that it was changed (converted from version 1, the mel front end split out, the input kernel centred, exported to ONNX and TFLite); (4) **R-NC:** the training features of R0–R3 are computed with the upstream files. If C1–C5 pass, those numbers equal the clean chain's. Whether training on them binds the head under the upstream non-commercial licence is a reading question that no source settles, and the owner's answer to BLOQUEIO-T29-1 accepts it for this release.
+- **Clean-room rule.** The upstream `melspectrogram` and `embedding_model` files are used only as black boxes: run them, read their outputs, and read their input names from the session metadata. No weight, filter, window or constant is read out of them, and `clean_chain.py` has none of the accesses that a test searches for.
+- **Behavior:**
+  - `mel_ref(x)`: the mel in numpy, float64, written from the recipe. Input: int16 sample values as floats, as openWakeWord passes them. Steps: frames of 512 samples every 160, with no centring; a periodic raised-cosine window of 400, zero-padded to 512 in the middle; power spectrum; 32 triangular mel filters from 60 to 3800 Hz, on a mel scale that is linear below 1 kHz and logarithmic above, each filter scaled by 2 ÷ its width in Hz; `10·log10(max(·, 1e-10))`; then the floor `max(·, max − 80)` over each call's whole output. The floor depends on the loudest value of each call, so it is applied per input chunk. C1 settles whether the upstream file has it.
+  - `build <dir> <archive or address>`: checks the archive, extracts it, reads the variables with `tf.train.load_checkpoint` by name (no hub package, no Keras), centres the input kernel (`w − mean(w, axes 0 and 1)`, notebook cell 19), and folds each normalization into a scale and a shift (epsilon 1e-3, the notebook's default ‡). It writes:
+    - `melspectrogram.onnx` (input `input`, `[batch, samples]`) and `embedding_model.onnx` (input `input_1`, `[batch, 76, 32, 1]`), from torch modules that use the same arrays, with `torch.onnx.export` (`dynamo=False`);
+    - `melspectrogram.tflite` (input `[1, 1760]`) and `embedding_model.tflite`, from plain TensorFlow operations on the same arrays, with `tf.lite.TFLiteConverter`;
+    - `SHA256SUMS` and `versions.txt` (Python, numpy, torch, onnx, onnxruntime, TensorFlow, LiteRT).
+    The four files have the upstream names, input names and shapes, so they drop in.
+  - `check <wav> <dir> <head.onnx> <report.json>` prints C1–C4. `report.json` is R0's, and gives the head's threshold and patience. `devcheck <dir> <head.pt> <out.npy> [--upstream]`, run in a run folder with a restored `work/`, prints C5 and saves the clean dev embeddings (float16). With `--upstream` it makes the same pass with the upstream pair, as the control. `devgate <head.pt> <clean.npy>` prints C5 for another head from the saved embeddings, without computing them again.
+- **Checks.** Each prints its numbers, on lines that start with `C1` to `C5`. The record writes them with the command, the date and the machine.
+  - **C1, mel:** the maximum absolute difference between the clean ONNX and the upstream file, before `x/10 + 2`, ≤ 1e-4 under each of the three chunkings that the pipeline uses: 15-s cuts (`_windows_job_com_tempos`), 120-s chunks with 4 s of warm-up (`stream_embeddings`), and the last 1760 samples at each 80-ms step (the streaming path). `mel_ref` against the clean ONNX is reported only.
+  - **C2, embedding:** on the same mel input (the upstream mel of the wav, after `x/10 + 2`, windows of 76 frames every 8 frames), the clean ONNX against the upstream file: ≤ 1e-4.
+  - **C3, the whole chain:** the embeddings from the clean pair against the upstream pair, through `AudioFeatures`, under the 15-s and the 120-s chunkings. Reported only (it adds up C1 and C2). The 80-ms path is C4's.
+  - **C4, a head in streaming:** `openwakeword.Model` with the clean ONNX paths against the upstream files, on the same wav and head. After 26 warm-up blocks the scores differ by ≤ 1e-4, and `export_tflite.compare_triggers` gives the same triggers at the head's `threshold_from_val` and `patience_from_val`. The clean TFLite pair, streamed with `export_tflite.stream_tflite` (the head runs as its ONNX file), against the clean ONNX `Model`: the same triggers (as T08).
+  - **C5, the dev base stream:** in a run folder with R0's `work.tar` restored and the package's resource links pointing at the clean ONNX pair (`devcheck` makes them), `ww.stream_embeddings_shards` recomputes the dev base embeddings. Cast to float16, as the shards store them, they differ from the shards' `emb` by at most one float16 step of the value, at every element (the count of elements that differ is reported). The `times` are equal. With R0's `head.pt`, `ww.curves` on the two sets gives the same `pick()` (threshold and patience), and the same recall, alarm counts and hard negatives at that point. The number of other curve points that differ is reported. If C5 misses, `devcheck --upstream` makes the same pass with the upstream pair against the same shards before anything is written: a miss that the upstream pair shows too comes from the machine or the storage, not from the chain, and goes back as a BLOQUEIO with both numbers.
+  - **Pass** = C4 and C5 pass, together with the archive check and the clean-room test, and C1 and C2 are ≤ 1e-4. Then T27 step 1b runs. **C1 or C2 over 1e-4 while C4 and C5 pass:** BLOQUEIO with the numbers; nothing is written as pass or fail until the answer. **Fail** = C4 or C5 fails: "no clean chain" is written here with the numbers, T27 runs on the upstream files, and no clean file is used anywhere. `clean_chain.verdict` has these three rules.
+- **Wav:** 180 s from R0's dev base shard 0: `python -c "import ww, export_tflite as ex; ex.sample('clean/check_dev.wav', src=ww.stream_shard_path('val', 0))"`. Never a test shard (protocol).
+- **Steps:**
+  1. **Local, done in the commit that adds the two files (2026-12-04):** `clean_chain.py` and its test. The numpy part has tests (the mel and its floor, the kernel centring, the archive size and hash in both outcomes, the names and shapes of the archive's variables, the three chunkings, the float16 step, the curve comparison and the verdict). **Not run:** `build`, `check`, `devcheck` and `devgate`, the code that uses torch, TensorFlow and onnxruntime; the first run is step 2. At the time of that commit it is not pushed, and CI has not run on it. T24's runtimes keep the SHA written for block D, even if this push lands first.
+  2. **Colab, any time after R0's `work.tar` passed its Drive check and before T27** (waits for the owner's approval of the CPU runtime): a CPU runtime with AVX, with the owner steps of T24 (flow B, CPU), the T24 rules for every block (bundle, pings, Drive check, handover folder), and this task's SHA.
+     1. Toolchain first, 30 min at most: `colab/setup.sh`, then TensorFlow (as T08) and torch; `build` on a scratch folder. If it fails: stop, delete the runtime, BLOQUEIO with the error. A fix is an `F-xx`: a local test first, then step 2 again.
+     2. `build clean/ <address>`, with the address from the orchestrator.
+     3. Restore R0's `work.tar` from the Drive, check its sha256 against T24's, and untar it. Take R0's `head.pt`, `<name>.onnx` and `report.json` from R0's save folder.
+     4. The wav, then `check`, into `clean_check.log`.
+     5. `devcheck`, into `clean_devcheck.log`, and `clean/val_emb_clean.npy`. Then add the sha256 line of `val_emb_clean.npy` to `clean/SHA256SUMS`.
+     6. Copy `clean/` (without `clean/src` and the archive), the two logs, `versions.txt` and `memlog.txt` to `DRV/clean-chain/`, run the Drive check, and delete the runtime.
+  3. Write C1–C5, pass or "no clean chain", and the runtime hours here.
 - **Acceptance:**
-  - [ ] The maximum difference of each is printed and written here, with the command, the date and the machine.
-  - [ ] If both are ≤ 1e-4 on the 3-min wav, the licence path is written down for the owner. If not, "no clean chain" is written.
-- **Not in scope:** switching the pipeline over.
-- **Test command:** `.venv/bin/python -m pytest -q tests/test_clean_chain.py`; on Colab, `python clean_chain.py <3-min wav>`.
-- **Colab:** ≈ 0.5 h ‡ on a CPU with AVX (for TensorFlow). Kaggle may need a sign-in: not confirmed. It is outside block 1, so it needs the owner's approval (D4).
-- **Gate:** GPU, DONO (the spend)
-- **Depends on:** —
+  - [ ] `tests/test_clean_chain.py` passes locally and in CI (numpy only), including the clean-room test and the archive constants.
+  - [ ] The archive matched its size and sha256 in the runtime.
+  - [ ] The four clean files have the upstream input names and the same input and output shapes (session metadata), and `SHA256SUMS` lists them.
+  - [ ] C1, C2 and C4 are written with their numbers, and each passes or fails by the rule above.
+  - [ ] C5 is written: the element counts, the pick on both sets, and the counts at the pick.
+  - [ ] No test shard, test clip or test report key was opened (`check` and `devcheck` read `val` only).
+  - [ ] The CPU runtime hours are written, apart from the T4 hours.
+  - [ ] Pass or "no clean chain" is written here before T27 starts, and it is not changed after T27.
+- **Not in scope:** retraining; any change to `ww.py`, `export_tflite.py` or `colab/run_all.sh`; reading arrays out of the upstream files; the test; publishing any file (AGENTS.md); the publication task and D5.
+- **Test command:** local, `.venv/bin/python -m pytest -q tests/test_clean_chain.py`; on Colab, `grep -E '^C[1-5]' clean_check.log clean_devcheck.log`.
+- **Colab:** 0 h of T4. About 1.2–1.6 h ‡ of a CPU runtime, counted apart as block D's are: setup and toolchain 0.2–0.4, build 0.1, the `work.tar` restore 0.1–0.2, the wav and `check` 0.15, `devcheck` ≈ 0.62 † (12.47 h of dev stream × 2.97 min per stream hour, T24's rate on a T4 runtime's CPU; the CPU runtime's `nproc` is not run), curves 0.05–0.15, copies 0.05. A C5 miss adds the control pass, ≈ 0.62 h † more. Outside blocks 1 and 2: needs the owner's approval (D4).
+- **Gate:** DONO (the CPU runtime spend)
+- **Depends on:** step 1, none; step 2, T24 (R0's `work.tar` on the Drive)
 
 ## v2 risks
 
@@ -1968,11 +2028,12 @@ The text is ready to send as it is.
 - **The repo is public.** The v2 docs name no other project of the owner. Checks 1–4 run before every push, and the reviewer runs check 5.
 - **Upstream licence.** If openWakeWord changes its README licence or answers its licence issues (#313, #338, #346, #348, #357), T15 is read again.
 - **Cloning model:** retired upstream, and every clone is watermarked (D3).
+- **Training features from the upstream files (R-NC).** R0–R3 compute their features with the upstream files. T29 can show that the clean files give the same numbers, but whether training on the upstream files binds the head under their non-commercial licence is a reading question that no source settles. The owner accepted it for the release when answering BLOQUEIO-T29-1 (T29).
 
 ## v2 out of scope
 
 - Re-tuning after a test number is seen; a third test run.
 - Publishing any model, clone or dataset (AGENTS.md).
 - Real recordings in the repo; any phone run.
-- int8 quantization; switching to the clean feature chain (T29 only measures).
+- int8 quantization; switching to the clean feature chain, except T27's official pass on the clean files when T29 passes (dated note of 2026-12-04, T29).
 - A new word (D2); DiPCo.
