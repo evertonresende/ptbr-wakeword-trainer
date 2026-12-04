@@ -1361,7 +1361,7 @@ T19 freeze (done) ─> T20 metrics ─> T21 dev/test negatives ─> T22 cache + 
   ─> T24 smoke, then R0 = test #1 ─> T25 smoke, then R1, then R2 (dev only)      [block 1: approved, D4]
   ─> the owner, with the dev numbers of R0–R2                                    [block 2: D4]
   ─> T26 smoke, then R3 (dev only; only with D3 + O1) ─> T27 final = test #2 ─> T28 docs + leak checks
-T29 clean feature chain: step 1 (local) any time; step 2 (CPU runtime) after R0's work.tar is on the Drive and before T27, with the owner's approval;
+T29 clean feature chain: step 1 (local) any time; step 2 (CPU runtime) after R0's work.tar is on the Drive and before T27 (the owner approved its CPU runtime on 2026-12-04);
   if it passes, T27 runs its official pass on the clean files (T27, step 1b)
 ```
 
@@ -1373,7 +1373,7 @@ T29 clean feature chain: step 1 (local) any time; step 2 (CPU runtime) after R0'
 | 4 | T26 (only with D3, O1 and block 2), then T27 (block 2) | no |
 | 5 | T28 | no |
 | any time | T29, step 1 | yes (it adds two new files and edits no file that T20–T28 edit) |
-| after R0, before T27 | T29, step 2 | yes, on its own CPU runtime (the owner's approval first) |
+| after R0, before T27 | T29, step 2 | yes, on its own CPU runtime (approved 2026-12-04) |
 
 **Smokes.** One `WW_SMALL=1` run before each new code path reaches a full run: in T24 (the code of T20–T23), in T25 (R1, R2 and the cache restore) and in T26 (cloning). Each runs the final evaluation path on its fixture, never on the test (protocol). Each is about 0.3 h ‡ (T06's smoke took 15.7 min †, but on none of the v2 paths), except T24's S2, about 0.7–0.8 h ‡, because it also restores the downloaded data from the Drive (T24). Each smoke checks that it touched its new paths; a smoke that skips them counts as failed. `WW_TEST_CACHE` (T22) needs R0's test cache, which no smoke makes, so it first runs in T27, and so does `WW_HEAD`, which only T27 uses; T22's stub tests cover both, and their two hash checks (T22) run first in T27, before it scores anything; the `WW_CACHE` check runs from T25's smoke on.
 
