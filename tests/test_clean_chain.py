@@ -1,7 +1,7 @@
 """Cadeia limpa de features: só numpy. O CI instala só requirements-dev.txt (sem onnx, torch ou tensorflow).
 
 Roda com `.venv/bin/python -m pytest -q tests/test_clean_chain.py`. O que usa torch, TensorFlow ou
-onnxruntime (build, check, devcheck, devgate) fica sem teste aqui: sem execução ainda.
+onnxruntime (build, check) fica sem teste aqui; devcheck e devgate rodam com torch falso.
 """
 import hashlib
 import os
