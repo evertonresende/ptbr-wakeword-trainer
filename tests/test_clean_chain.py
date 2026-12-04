@@ -55,6 +55,36 @@ def test_mel_bordas_vao_de_60_a_3800_hz():
     assert np.all(np.diff(e) > 0)
 
 
+def test_kernel_dft_e_o_espectro_de_potencia_da_janela():
+    f = np.random.default_rng(0).standard_normal(512) * 1000
+    k = cc._dft_kernel() @ f
+    esperado = np.abs(np.fft.rfft(f * cc.window())) ** 2
+    assert np.allclose(k[:257] ** 2 + k[257:] ** 2, esperado, rtol=1e-4, atol=1e-6 * esperado.max())
+
+
+def test_janela_periodica_de_400_no_meio_de_512():
+    w = cc.window()
+    assert len(w) == 512 and w[56] == 0 and w[:56].sum() == 0 and w[456:].sum() == 0
+    assert np.isclose(w[256], 1.0)
+
+
+def test_escala_mel_linear_ate_1_khz_e_log_acima():
+    assert cc._hz_to_mel(1000) == 15
+    assert np.isclose(cc._hz_to_mel(500), 7.5)
+    assert np.isclose(cc._hz_to_mel(6400), 42)  # 15 + 27 passos de log(6,4) ÷ 27
+    f = np.array([100.0, 900.0, 1000.0, 2500.0])
+    assert np.allclose(cc._mel_to_hz(cc._hz_to_mel(f)), f)
+
+
+def test_cada_filtro_mel_tem_area_1_em_hz():
+    area = cc.mel_matrix().sum(1) * cc.SR / cc.N_FFT  # soma × largura de um bin
+    assert area.shape == (32,) and np.allclose(area, 1.0, rtol=0.05)
+
+
+def test_constantes_da_rede_do_notebook_de_origem():
+    assert cc.BN_EPS == 1e-3 and cc.LEAKY == 0.2 and cc.FLOOR == -0.4
+
+
 def test_centra_o_kernel_inicial():
     w = np.random.default_rng(0).standard_normal((3, 3, 1, 24)).astype(np.float32) + 0.5
     c = cc.centre_kernel(w)
@@ -134,6 +164,8 @@ def test_trechos_de_15_s():
     # resto de menos de 3 s vai junto do trecho anterior
     assert cc.chunk_ranges(31 * sr, "cuts15") == [(0, 15 * sr), (15 * sr, 31 * sr)]
     assert cc.chunk_ranges(1 * sr, "cuts15") == []  # menos de 2 s fica sem janela
+    # resto entre 2 e 3 s: fica como trecho próprio, sem ir com o anterior
+    assert cc.chunk_ranges(int(32.5 * sr), "cuts15") == [(0, 15 * sr), (15 * sr, int(32.5 * sr))]
 
 
 def test_trechos_de_120_s_com_aquecimento_e_fase():

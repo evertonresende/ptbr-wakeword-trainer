@@ -85,8 +85,8 @@ LAYERS = [(3, 3, None), (1, 3, None), (3, 1, (2, 2)), (1, 3, None), (3, 1, None)
           (1, 3, None), (3, 1, None), (1, 3, None), (3, 1, (2, 2)), (1, 3, None), (3, 1, None), (1, 3, None),
           (3, 1, (1, 2)), (1, 3, None), (3, 1, None), (1, 3, None), (3, 1, (2, 2)), (3, 1, None)]
 CHANNELS = [24, 24, 24, 48, 48, 48, 48, 72, 72, 72, 72] + [96] * 9
-BN_EPS = 1e-3  # o padrão da camada de normalização do notebook de origem ‡
-LEAKY, FLOOR = 0.2, -0.4
+BN_EPS = 1e-3  # BatchNormalization() sem epsilon no notebook de origem (célula 18): o padrão do Keras, 1e-3
+LEAKY, FLOOR = 0.2, -0.4  # notebook de origem, célula 18: MyLeakyReLU = max(0.4·x/2, x), piso −0.4000000059604645
 
 
 def _conv_name(i):
