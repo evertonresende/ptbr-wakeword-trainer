@@ -164,8 +164,9 @@ def test_trechos_de_15_s():
     # resto de menos de 3 s vai junto do trecho anterior
     assert cc.chunk_ranges(31 * sr, "cuts15") == [(0, 15 * sr), (15 * sr, 31 * sr)]
     assert cc.chunk_ranges(1 * sr, "cuts15") == []  # menos de 2 s fica sem janela
-    # resto entre 2 e 3 s: fica como trecho próprio, sem ir com o anterior
+    # o corte vale também com resto de 2,5 s; com 3 s exatos o resto já é trecho próprio
     assert cc.chunk_ranges(int(32.5 * sr), "cuts15") == [(0, 15 * sr), (15 * sr, int(32.5 * sr))]
+    assert cc.chunk_ranges(33 * sr, "cuts15") == [(0, 15 * sr), (15 * sr, 30 * sr), (30 * sr, 33 * sr)]
 
 
 def test_trechos_de_120_s_com_aquecimento_e_fase():
@@ -320,6 +321,14 @@ def test_link_models_troca_um_link_velho_e_cria_a_pasta(monkeypatch, tmp_path):
     for f in ("melspectrogram.onnx", "embedding_model.onnx"):
         assert os.path.islink(res / f) and os.readlink(res / f) == str(nova / f)
     assert (tmp_path / "velho.onnx").read_bytes() == b"velho"  # só o link some, nunca o alvo
+
+
+def test_link_models_grava_o_caminho_absoluto_mesmo_com_pasta_relativa(monkeypatch, tmp_path):
+    res = _pacote_falso(monkeypatch, tmp_path)
+    (tmp_path / "rel").mkdir()
+    monkeypatch.chdir(tmp_path)
+    cc._link_models("rel")  # um link relativo apontaria para dentro da pasta do pacote
+    assert os.readlink(res / "embedding_model.onnx") == str(tmp_path / "rel" / "embedding_model.onnx")
 
 
 def test_link_models_recusa_um_arquivo_de_verdade(monkeypatch, tmp_path):
