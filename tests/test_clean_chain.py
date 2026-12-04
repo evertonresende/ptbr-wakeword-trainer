@@ -1,0 +1,196 @@
+"""Cadeia limpa de features: só numpy. O CI instala só requirements-dev.txt (sem onnx, torch ou tensorflow).
+
+Roda com `.venv/bin/python -m pytest -q tests/test_clean_chain.py`. O que usa torch, TensorFlow ou
+onnxruntime (build, check, devcheck, devgate) fica sem teste aqui: sem execução ainda.
+"""
+import hashlib
+import os
+import re
+import sys
+
+import numpy as np
+import pytest
+
+RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, RAIZ)
+
+import clean_chain as cc  # noqa: E402
+
+
+def test_max_diff():
+    a = np.array([[1.0, 2.0], [3.0, 4.0]], np.float32)
+    b = a + np.array([[0.0, 5e-5], [-2e-4, 0.0]], np.float32)
+    assert abs(cc.max_diff(a, b) - 2e-4) < 1e-6
+    assert cc.max_diff(a, a) == 0.0
+
+
+def test_mel_quadros():
+    assert cc.mel_ref(np.zeros(1760, np.float32)).shape == (8, 32)  # 1 + (1760 - 512) // 160
+    assert cc.mel_ref(np.zeros(16000, np.float32)).shape == (97, 32)
+
+
+def test_mel_silencio_fica_no_piso():
+    assert np.allclose(cc.mel_ref(np.zeros(4000, np.float32)), -100.0)  # 10·log10(1e-10)
+
+
+def test_mel_seno_cai_na_banda_que_cobre_a_frequencia():
+    t = np.arange(16000) / 16000
+    x = (10000 * np.sin(2 * np.pi * 1000 * t)).astype(np.float32)
+    banda = int(np.argmax(cc.mel_ref(x).mean(axis=0)))
+    bordas = cc.mel_edges_hz()
+    assert bordas[banda] < 1000 < bordas[banda + 2]
+
+
+def test_mel_piso_de_80_db_relativo_ao_maximo():
+    t = np.arange(16000) / 16000
+    x = np.concatenate([20000 * np.sin(2 * np.pi * 500 * t), np.zeros(8000)]).astype(np.float32)
+    m = cc.mel_ref(x)
+    assert m.min() >= m.max() - 80.0 - 1e-6
+    assert np.isclose(m.min(), m.max() - 80.0)
+
+
+def test_mel_bordas_vao_de_60_a_3800_hz():
+    e = cc.mel_edges_hz()
+    assert len(e) == 34 and np.isclose(e[0], 60.0) and np.isclose(e[-1], 3800.0)
+    assert np.all(np.diff(e) > 0)
+
+
+def test_centra_o_kernel_inicial():
+    w = np.random.default_rng(0).standard_normal((3, 3, 1, 24)).astype(np.float32) + 0.5
+    c = cc.centre_kernel(w)
+    assert np.abs(c.mean(axis=(0, 1))).max() < 1e-6
+    assert np.allclose(c - w, (c - w)[0, 0])  # só desloca, sem mudar a escala
+
+
+def test_regra_de_sala_limpa():
+    src = open(os.path.join(RAIZ, "clean_chain.py"), encoding="utf-8").read()
+    assert not re.search(r"onnx\.load|numpy_helper|initializer|get_tensor_details", src)
+
+
+def test_arquivo_de_origem_fixo():
+    assert cc.ARCHIVE_SHA256 == "0f626c42009c1eb916401b7b2800229a211e43100115bc591b9afbf1b60da27f"
+    assert cc.ARCHIVE_BYTES == 1336273
+
+
+def test_origem_confere_tamanho_e_sha256(tmp_path, monkeypatch):
+    f = tmp_path / "a.tar.gz"
+    f.write_bytes(b"x" * 10)
+    monkeypatch.setattr(cc, "ARCHIVE_BYTES", 10)
+    monkeypatch.setattr(cc, "ARCHIVE_SHA256", hashlib.sha256(b"x" * 10).hexdigest())
+    assert cc.check_archive(str(f)) == cc.ARCHIVE_SHA256
+    monkeypatch.setattr(cc, "ARCHIVE_SHA256", "0" * 64)  # mesmo tamanho, outro conteúdo
+    with pytest.raises(SystemExit, match="BLOQUEIO"):
+        cc.check_archive(str(f))
+    monkeypatch.setattr(cc, "ARCHIVE_BYTES", 11)
+    with pytest.raises(SystemExit, match="BLOQUEIO"):
+        cc.check_archive(str(f))
+
+
+# Formas lidas do índice do checkpoint de origem em 2026-12-04 (decodificado em Python puro, sem TensorFlow).
+CONV_SHAPES = [(3, 3, 1, 24), (1, 3, 24, 24), (3, 1, 24, 24), (1, 3, 24, 48), (3, 1, 48, 48), (1, 3, 48, 48),
+               (3, 1, 48, 48), (1, 3, 48, 72), (3, 1, 72, 72), (1, 3, 72, 72), (3, 1, 72, 72), (1, 3, 72, 96)] + \
+              [(3, 1, 96, 96), (1, 3, 96, 96)] * 3 + [(3, 1, 96, 96)] * 2
+BN_CHANNELS = [24, 24, 24, 48, 48, 48, 48, 72, 72, 72, 72] + [96] * 8
+
+
+def test_variaveis_batem_com_o_checkpoint_de_origem():
+    sh = cc.variable_shapes()
+    nomes = ["ZeroMeanConv2d", "Conv"] + [f"Conv_{i}" for i in range(1, 19)]
+    assert [sh[n + "/weights"] for n in nomes] == CONV_SHAPES
+    bn = ["BatchNorm"] + [f"BatchNorm_{i}" for i in range(1, 19)]
+    for n, c in zip(bn, BN_CHANNELS):
+        for parte in ("beta", "gamma", "moving_mean", "moving_variance"):
+            assert sh[n + "/" + parte] == (c,)
+    assert len(sh) == 20 + 19 * 4  # sem variável sobrando nem faltando
+
+
+def test_rede_termina_em_um_vetor_de_96():
+    assert cc.out_hw(76, 32) == (1, 1)
+    assert cc.CHANNELS[-1] == 96
+
+
+def test_load_arrays_dobra_a_normalizacao_e_centra_o_kernel_de_entrada():
+    rng = np.random.default_rng(1)
+    vars_ = {n: rng.uniform(0.5, 1.5, s).astype(np.float32) for n, s in cc.variable_shapes().items()}
+    convs, bns = cc.load_arrays(vars_.__getitem__)
+    assert len(convs) == 20 and len(bns) == 19
+    assert np.abs(convs[0].mean(axis=(0, 1))).max() < 1e-6
+    assert np.array_equal(convs[1], vars_["Conv/weights"])
+    p = "BatchNorm_3/"
+    s = vars_[p + "gamma"] / np.sqrt(vars_[p + "moving_variance"] + cc.BN_EPS)
+    assert np.allclose(bns[3][0], s) and np.allclose(bns[3][1], vars_[p + "beta"] - vars_[p + "moving_mean"] * s)
+
+
+def test_load_arrays_recusa_forma_errada():
+    vars_ = {n: np.zeros(s, np.float32) for n, s in cc.variable_shapes().items()}
+    vars_["Conv_5/weights"] = np.zeros((3, 1, 48, 72), np.float32)
+    with pytest.raises(SystemExit, match="BLOQUEIO"):
+        cc.load_arrays(vars_.__getitem__)
+
+
+def test_trechos_de_15_s():
+    sr = cc.SR
+    assert cc.chunk_ranges(40 * sr, "cuts15") == [(0, 15 * sr), (15 * sr, 30 * sr), (30 * sr, 40 * sr)]
+    # resto de menos de 3 s vai junto do trecho anterior
+    assert cc.chunk_ranges(31 * sr, "cuts15") == [(0, 15 * sr), (15 * sr, 31 * sr)]
+    assert cc.chunk_ranges(1 * sr, "cuts15") == []  # menos de 2 s fica sem janela
+
+
+def test_trechos_de_120_s_com_aquecimento_e_fase():
+    sr, n = cc.SR, 300 * cc.SR
+    r = cc.chunk_ranges(n, "chunks120")
+    assert r[0] == (160, 160 + 120 * sr)
+    assert r[1] == (160 + 116 * sr, 160 + 240 * sr)  # 4 s de aquecimento antes do segundo lote
+    assert r[-1][1] == n  # a passada cobre o fim do áudio
+
+
+def test_trechos_do_streaming_de_80_ms():
+    r = cc.chunk_ranges(10 * 1280, "steps1760")
+    assert r[0] == (2560 - 1760, 2560) and r[-1] == (12800 - 1760, 12800)
+    assert all(b - a == 1760 for a, b in r)
+
+
+def test_pior_diferenca_sobre_os_trechos():
+    x = np.zeros(40 * cc.SR, np.float32)
+    a = lambda seg: seg[:3]
+    b = lambda seg: seg[:3] + (1e-3 if len(seg) == 10 * cc.SR else 1e-6)  # só o último trecho (10 s) foge
+    assert cc.worst_over_chunks(a, b, x, "cuts15") == pytest.approx(1e-3, rel=1e-3)
+
+
+def test_passo_de_float16():
+    a = np.array([1.0, 2.0, 100.0], np.float16)
+    um_passo = a + np.spacing(a)
+    assert cc.f16_diff(a, a) == (0, 0)
+    assert cc.f16_diff(a, um_passo) == (3, 0)  # diferem, mas por um passo só
+    dois = um_passo + np.spacing(um_passo)
+    assert cc.f16_diff(a, dois) == (3, 3)
+
+
+def _ponto(thr, pat, recall, fa, hard=0.0):
+    return {"thr": thr, "patience": pat, "recall": recall, "fa_per_h": fa, "fa_real_speech": 1,
+            "fa_tts_sentences": 0, "hard_neg_fired": hard}
+
+
+def _pick(curve):
+    ok = [r for r in curve if r["fa_per_h"] <= 0.5]
+    return max(ok, key=lambda r: (r["recall"], -r["thr"])) if ok else None
+
+
+def test_curvas_iguais_e_curvas_que_mudam_o_ponto():
+    ca = [_ponto(0.5, 1, 0.9, 0.9), _ponto(0.9, 2, 0.8, 0.3)]
+    assert cc.compare_curves(ca, [dict(p) for p in ca], _pick)["same_counts"]
+    cb = [_ponto(0.5, 1, 0.9, 0.4), _ponto(0.9, 2, 0.8, 0.3)]  # o outro ponto passa a caber no limite
+    r = cc.compare_curves(ca, cb, _pick)
+    assert not r["same_pick"] and not r["same_counts"] and r["curve_points_differ"] == 1
+    cc_ = [_ponto(0.5, 1, 0.9, 0.9), _ponto(0.9, 2, 0.8, 0.31)]  # mesmo ponto, outra taxa de alarme
+    r = cc.compare_curves(ca, cc_, _pick)
+    assert r["same_pick"] and not r["same_counts"]
+    assert cc.compare_curves([_ponto(0.5, 1, 0.9, 0.9)], [_ponto(0.5, 1, 0.9, 0.9)], _pick)["same_pick"]  # sem ponto válido nos dois
+
+
+def test_veredito():
+    assert cc.verdict(5e-5, 1e-6, True, True) == "PASS"
+    assert cc.verdict(2e-4, 1e-6, True, True) == "BLOQUEIO"  # C1 acima, C4 e C5 passam
+    assert cc.verdict(5e-5, 3e-4, True, True) == "BLOQUEIO"
+    assert cc.verdict(5e-5, 1e-6, False, True) == "FAIL"
+    assert cc.verdict(2e-4, 1e-6, True, False) == "FAIL"
