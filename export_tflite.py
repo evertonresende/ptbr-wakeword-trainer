@@ -3,7 +3,7 @@
 Uso:
     python export_tflite.py mel                 # models/melspectrogram_1760.tflite (entrada fixa)
     python export_tflite.py head                # out/<name>_head.tflite a partir de out/head.pt (precisa de tensorflow)
-    python export_tflite.py sample <saida.wav>  # wav com a palavra e as parecidas, a partir do shard 0 do stream de teste
+    python export_tflite.py sample <saida.wav>  # wav com a palavra e as parecidas, do shard 0 do teste (--small: o fixture inteiro)
     python export_tflite.py check <audio.wav>   # tflite x ONNX, e o streaming em TFLite x openwakeword.Model
                      [--reference out/reference.json]  # janelas e notas de referência pra testar uma porta pro celular
 
@@ -59,7 +59,7 @@ def plan_sample(events, dur, n=SAMPLE_N, before=SAMPLE_BEFORE, after=SAMPLE_AFTE
             if got >= n:
                 break
         if got < n:
-            raise SystemExit(f"o shard 0 do stream de teste não tem {n} falas '{kind}' com {before} s antes e {after} s depois")
+            raise SystemExit(f"o áudio lido tem menos de {n} falas '{kind}' com {before} s antes e {after} s depois")
     # Fala real sem evento: os vãos entre tudo o que já é evento (escolhido ou não).
     busy = sorted([(c["w0"], c["w1"]) for c in chosen] + [(e[1], e[2]) for e in events])
     gaps, prev = [], 0.0
@@ -80,7 +80,7 @@ def plan_sample(events, dur, n=SAMPLE_N, before=SAMPLE_BEFORE, after=SAMPLE_AFTE
         if total >= want_speech:
             break
     if total < 30.0:
-        raise SystemExit(f"o shard 0 do stream de teste só deu {total:.1f} s de fala sem evento (precisa de 30 s)")
+        raise SystemExit(f"o áudio lido só deu {total:.1f} s de fala sem evento (precisa de 30 s)")
     return chosen, speech
 
 
@@ -182,13 +182,19 @@ def build_sample(x, events):
 def sample(dst, src=None, small=False):
     """Shard 0 do stream de teste (vozes de teste, nunca treinadas) → um wav para o `check`.
 
-    No smoke (`small`) o teste não existe: o shard 0 é o do fixture, que as vozes do dev formam.
+    No smoke (`small`) o teste fica de fora: lê o fixture inteiro, que as vozes do dev formam. Lá o
+    shard tem 0,1 h, e o shard 0 pode ter menos de 5 falas de um tipo (F-04).
     """
-    d = np.load(src or ww.stream_shard_path("fixture" if small else "test", 0))
-    dur = len(d["x"]) / ww.SR
-    # O shard 0 pode ser só uma parte do stream: os eventos dele é que valem para este áudio.
-    events = [e for e in json.loads(str(d["events"])) if e[1] < dur]
-    audio, used, speech = build_sample(d["x"], events)
+    if small and src is None:
+        s = ww.load_stream("fixture", with_x=True)
+        x, events = s["x"][:], s["events"]
+    else:
+        d = np.load(src or ww.stream_shard_path("test", 0))
+        x, events = d["x"], json.loads(str(d["events"]))
+    dur = len(x) / ww.SR
+    # Um shard pode ter só parte do stream: os eventos dele é que valem para este áudio.
+    events = [e for e in events if e[1] < dur]
+    audio, used, speech = build_sample(x, events)
     os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
     sf.write(dst, audio, ww.SR, subtype="PCM_16")
     print(f"salvo {dst}: {len(audio) / ww.SR:.1f} s, {len(used)} falas inseridas, "
@@ -330,7 +336,7 @@ if __name__ == "__main__":
     ap.add_argument("cmd", choices=["mel", "head", "sample", "check"])
     ap.add_argument("audio", nargs="?")
     ap.add_argument("--reference")
-    ap.add_argument("--small", action="store_true", help="sample: o shard 0 do fixture, no lugar do teste")
+    ap.add_argument("--small", action="store_true", help="sample: o fixture inteiro, no lugar do shard 0 do teste")
     a = ap.parse_args()
     if a.cmd == "mel":
         for f in ("melspectrogram.tflite", "embedding_model.tflite"):

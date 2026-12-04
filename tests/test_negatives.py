@@ -2147,6 +2147,22 @@ def test_sample_nao_le_um_shard_sem_manifesto(monkeypatch, tmp_path):
         ex.sample(os.path.join(base, "check.wav"))
 
 
+def test_sample_do_smoke_le_o_fixture_inteiro(monkeypatch, tmp_path):
+    # F-04: no smoke o shard tem 0,1 h, e o shard 0 do fixture pode ficar sem 5 parecidas com
+    # a margem inteira. Aqui as 5 positivas caem no shard 0 e as 5 parecidas no shard 1.
+    x = _sample_audio()
+    for split in ("fixture", "test"):
+        _publica(monkeypatch, str(tmp_path), split, x, events=_sample_eventos("voz"), texts=["t"] * 10,
+                 shard_s=60)
+    assert len(ww.stream_shard_files("fixture")) == 2
+    dst = os.path.join(str(tmp_path), "check.wav")
+    usadas = ex.sample(dst, small=True)
+    assert sorted(u["kind"] for u in usadas) == ["neg"] * 5 + ["pos"] * 5
+    # A execução completa segue com o shard 0 do teste e nada mais: ali faltam as parecidas.
+    with pytest.raises(SystemExit, match="5 falas 'neg'"):
+        ex.sample(dst)
+
+
 # ---------------------------------------------------------------- docs
 def test_third_party_tem_a_linha_do_musan():
     texto = open(os.path.join(RAIZ, "THIRD_PARTY.md"), encoding="utf-8").read()

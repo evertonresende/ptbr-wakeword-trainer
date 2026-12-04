@@ -264,11 +264,11 @@ if [ -n "${WW_HEAD:-}" ]; then
   python ww.py cache verify head "$WW_HEAD" "${ARGS[@]}" || die "head.pt ou ONNX difere do report.json de WW_HEAD"
 fi
 st eval; pub+=(eval.log); python ww.py eval "${ARGS[@]}" > eval.log 2>&1; pub+=(out/report.json)
-# O pack do fim vem logo depois do eval, antes do sample: o sample só lê o shard 0 e escreve o wav, e se ele
+# O pack do fim vem logo depois do eval, antes do sample: o sample só lê o stream e escreve o wav, e se ele
 # falhar o cache (com os streams) já está guardado.
 pack_work
 # O manifesto out/wake.json e o cronômetro out/bench.json (T23): depois do pack do fim, assim a falha do bench deixa
-# os streams no cache; antes do sample, que só precisa do shard 0.
+# os streams no cache; antes do sample, que só lê o stream (o shard 0 do teste; no smoke, o fixture).
 st bench; pub+=(bench.log); python ww.py bench "${ARGS[@]}" > bench.log 2>&1; pub+=(out/wake.json out/bench.json)
 # O wav do `check` sai daqui: voz de teste (no smoke, o fixture), com a palavra e as parecidas. Antes do fim,
 # e o save copia. Um run só com o dev não tem teste nem fixture: sem sample.

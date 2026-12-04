@@ -879,11 +879,10 @@ def test_subcomando_cache_imprime_os_membros_e_sai_com_1_quando_ha_diferenca(mon
 
 
 # ---------------------------------------------------------------- sample
-def test_sample_do_smoke_le_o_shard_0_do_fixture(monkeypatch, tmp_path):
+def test_sample_completo_le_so_o_shard_0_do_teste(monkeypatch, tmp_path):
+    # O smoke lê o fixture inteiro (F-04, em test_negatives); a execução completa, só o shard 0 do teste.
     src, _, _ = test_export.stream_sintetico(tmp_path)
     pedidos = []
     monkeypatch.setattr(ww, "stream_shard_path", lambda split, i: pedidos.append((split, i)) or src)
-    dst = os.path.join(str(tmp_path), "check.wav")
-    ex.sample(dst, small=True)
-    ex.sample(dst)
-    assert pedidos == [("fixture", 0), ("test", 0)]
+    ex.sample(os.path.join(str(tmp_path), "check.wav"))
+    assert pedidos == [("test", 0)]
