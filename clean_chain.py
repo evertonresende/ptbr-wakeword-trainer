@@ -176,11 +176,18 @@ def worst_over_chunks(fn_a, fn_b, x, scheme):
     return max(max_diff(fn_a(x[a:b]), fn_b(x[a:b])) for a, b in chunk_ranges(len(x), scheme))
 
 
-def f16_diff(a, b):
-    """(elementos diferentes, elementos a mais de um passo de float16) entre dois arrays float16."""
+def f16_diff(a, b, tol=TOL):
+    """(elementos diferentes, elementos além do limite, maior diferença) entre dois arrays float16.
+
+    Limite de cada elemento: um passo de float16 do maior dos dois valores, mais `tol`. Dois valores float32
+    a até `tol` um do outro sempre ficam dentro dele depois do float16. Um passo só seria mais estrito que
+    C1 e C2 perto de zero, onde o passo encolhe e o ruído do float32 fica. NaN conta como além do limite.
+    """
     a, b = np.asarray(a, np.float16), np.asarray(b, np.float16)
-    tol = np.spacing(np.maximum(np.abs(a), np.abs(b))).astype(np.float32)
-    return int((a != b).sum()), int((np.abs(a.astype(np.float32) - b.astype(np.float32)) > tol).sum())
+    with np.errstate(invalid="ignore"):  # o passo de um NaN é NaN
+        lim = np.spacing(np.maximum(np.abs(a), np.abs(b))).astype(np.float32) + np.float32(tol)
+    d = np.abs(a.astype(np.float32) - b.astype(np.float32))
+    return int((a != b).sum()), int((~(d <= lim)).sum()), float(np.max(d, initial=0.0))
 
 
 POINT_KEYS = ("thr", "patience", "recall", "fa_per_h", "fa_real_speech", "fa_tts_sentences", "hard_neg_fired")
@@ -430,15 +437,16 @@ def c5(head_pt, st, clean16, times_equal=True):
         print(f"C5 formas diferentes: {clean16.shape} contra {stored.shape}")
         print("C5 FAIL")
         return False
-    differ, beyond = f16_diff(clean16, stored)
+    differ, beyond, worst = f16_diff(clean16, stored)
     r = compare_curves(ww.curves(net, st), ww.curves(net, dict(st, emb=clean16.astype(np.float32))), ww.pick)
-    print(f"C5 elementos: {differ} de {stored.size} diferem, {beyond} a mais de um passo de float16; "
-          f"tempos iguais: {'sim' if times_equal else 'FALHOU'}")
+    print(f"C5 elementos: {differ} de {stored.size} diferem, {beyond} além de um passo de float16 mais {TOL:.0e}, "
+          f"dif máx {worst:.3e}; tempos iguais: {'sim' if times_equal else 'FALHOU'}")
     print(f"C5 ponto de operação: guardado {r['pick_a']}, limpo {r['pick_b']}; mesmo ponto: {r['same_pick']}, "
           f"mesmas contagens: {r['same_counts']}; outros pontos da curva que diferem: {r['curve_points_differ']}")
-    ok = beyond == 0 and times_equal and r["same_pick"] and r["same_counts"] and r["pick_a"] is not None  # sem ponto nos dois, nada foi comparado
-    print("C5", "pass" if ok else "FAIL")
-    return ok
+    ok = times_equal and r["same_pick"] and r["same_counts"] and r["pick_a"] is not None  # sem ponto nos dois, nada foi comparado
+    print("C5", "pass" if ok else "FAIL")  # a decisão: tempos, ponto e contagens
+    print("C5 elementos", "pass" if beyond == 0 else "acima")  # como C1 e C2: com C4 e C5 passando, vira BLOQUEIO
+    return ok and beyond == 0
 
 
 def cmd_devcheck(d, head_pt, out, upstream=False):

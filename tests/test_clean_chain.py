@@ -193,10 +193,27 @@ def test_pior_diferenca_sobre_os_trechos():
 def test_passo_de_float16():
     a = np.array([1.0, 2.0, 100.0], np.float16)
     um_passo = a + np.spacing(a)
-    assert cc.f16_diff(a, a) == (0, 0)
-    assert cc.f16_diff(a, um_passo) == (3, 0)  # diferem, mas por um passo só
+    assert cc.f16_diff(a, a) == (0, 0, 0.0)
+    assert cc.f16_diff(a, um_passo)[:2] == (3, 0)  # diferem, mas por um passo só
     dois = um_passo + np.spacing(um_passo)
-    assert cc.f16_diff(a, dois) == (3, 3)
+    assert cc.f16_diff(a, dois) == (3, 3, 0.125)  # o passo em 100 é 1/16
+
+
+def test_perto_de_zero_vale_o_limite_absoluto():
+    f = np.float16
+    assert cc.f16_diff(f(1e-3), f(1.02e-3))[:2] == (1, 0)  # muitos passos de float16, mas só 2e-5
+    assert cc.f16_diff(f(-1e-5), f(1e-5))[:2] == (1, 0)  # troca de sinal
+    assert cc.f16_diff(f(1e-3), f(1.2e-3))[:2] == (1, 1)  # 2e-4 passa do limite
+    assert cc.f16_diff(f(1.0), f(np.nan))[:2] == (1, 1)  # NaN conta como além
+
+
+def test_float32_a_ate_tol_fica_dentro_depois_do_float16():
+    rng = np.random.default_rng(0)
+    x = (rng.standard_normal(200000) * 10.0 ** rng.uniform(-6, 1.3, 200000)).astype(np.float32)
+    y = x + rng.uniform(-cc.TOL, cc.TOL, x.shape).astype(np.float32)
+    assert cc.f16_diff(x, y)[1] == 0
+    # 9e-5 em float32 vira dois passos (1,2e-4) em float16: o limite soma o passo e `tol`
+    assert cc.f16_diff(np.float32([0.1000055]), np.float32([0.1000955]))[1] == 0
 
 
 def _ponto(thr, pat, recall, fa, hard=0.0):
@@ -259,6 +276,12 @@ def test_devgate_aceita_um_passo_de_float16_e_recusa_o_resto(monkeypatch, tmp_pa
     forma = tmp_path / "forma.npy"
     np.save(forma, np.ones((3, 96), np.float16))
     assert cc.cmd_devgate("head.pt", str(forma)) is False
+    capsys.readouterr()
+    perto = tmp_path / "perto.npy"
+    np.save(perto, st["emb"].astype(np.float16) + np.float16(0.01))  # o ponto e as contagens ficam
+    assert cc.cmd_devgate("head.pt", str(perto)) is False  # os elementos passam do limite
+    saida = capsys.readouterr().out
+    assert "C5 pass" in saida and "C5 elementos acima" in saida
 
 
 def _fake_devcheck(monkeypatch, st, saida):
