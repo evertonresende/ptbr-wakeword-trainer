@@ -266,3 +266,75 @@ def test_devgate_aceita_um_passo_de_float16_e_recusa_o_resto(monkeypatch, tmp_pa
     forma = tmp_path / "forma.npy"
     np.save(forma, np.ones((3, 96), np.float16))
     assert cc.cmd_devgate("head.pt", str(forma)) is False
+
+
+def _fake_devcheck(monkeypatch, st, saida):
+    """devcheck com os pontos de contato falsos: liga os arquivos, lê o stream de dev e recalcula os embeddings."""
+    import ww
+    _fake_run(monkeypatch, st)
+    ligados = []
+    monkeypatch.setattr(cc, "_link_models", ligados.append)
+    monkeypatch.setattr(cc, "_upstream_pair", lambda: "pasta-upstream")
+    monkeypatch.setattr(ww, "load_audio_shards", lambda shards: ("audio", tuple(shards)))
+    monkeypatch.setattr(ww, "stream_embeddings_shards", lambda audio: saida)
+    return ligados
+
+
+def test_devcheck_salva_o_npy_em_float16_e_liga_os_arquivos_certos(monkeypatch, tmp_path, capsys):
+    st = {"emb": np.ones((4, 96), np.float32), "times": np.arange(4.0), "shards": ["s0"]}
+    ligados = _fake_devcheck(monkeypatch, st, (np.ones((4, 96), np.float32), np.arange(4.0)))
+    out = tmp_path / "limpo.npy"
+    assert cc.cmd_devcheck("pasta-limpa", "head.pt", str(out)) is True
+    assert ligados == ["pasta-limpa"]
+    salvo = np.load(out)
+    assert salvo.dtype == np.float16 and np.array_equal(salvo, np.ones((4, 96), np.float16))
+    assert "C5 pass" in capsys.readouterr().out
+    assert cc.cmd_devcheck("pasta-limpa", "head.pt", str(out), upstream=True) is True  # o controle liga o par do upstream
+    assert ligados[-1] == "pasta-upstream"
+    assert "controle" in capsys.readouterr().out
+
+
+def test_devcheck_com_tempos_diferentes_da_C5_FAIL(monkeypatch, tmp_path, capsys):
+    st = {"emb": np.ones((4, 96), np.float32), "times": np.arange(4.0), "shards": ["s0"]}
+    _fake_devcheck(monkeypatch, st, (np.ones((4, 96), np.float32), np.arange(4.0) + 1))  # embeddings iguais
+    assert cc.cmd_devcheck("pasta-limpa", "head.pt", str(tmp_path / "limpo.npy")) is False
+    assert "C5 FAIL" in capsys.readouterr().out
+
+
+def test_devcheck_sem_shards_do_stream_de_dev_da_BLOQUEIO(monkeypatch, tmp_path):
+    st = {"emb": np.ones((4, 96), np.float32), "times": np.arange(4.0), "shards": []}
+    _fake_devcheck(monkeypatch, st, (st["emb"], st["times"]))
+    with pytest.raises(SystemExit, match="BLOQUEIO"):
+        cc.cmd_devcheck("pasta-limpa", "head.pt", str(tmp_path / "limpo.npy"))
+    assert not (tmp_path / "limpo.npy").exists()
+
+
+def _pacote_falso(monkeypatch, tmp_path):
+    import types
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    monkeypatch.setitem(sys.modules, "openwakeword", types.SimpleNamespace(__file__=str(pkg / "__init__.py")))
+    return pkg / "resources" / "models"
+
+
+def test_link_models_troca_um_link_velho_e_cria_a_pasta(monkeypatch, tmp_path):
+    res = _pacote_falso(monkeypatch, tmp_path)
+    nova = tmp_path / "nova"
+    nova.mkdir()
+    res.mkdir(parents=True)
+    (tmp_path / "velho.onnx").write_bytes(b"velho")
+    os.symlink(tmp_path / "velho.onnx", res / "melspectrogram.onnx")
+    cc._link_models(str(nova))
+    for f in ("melspectrogram.onnx", "embedding_model.onnx"):
+        assert os.path.islink(res / f) and os.readlink(res / f) == str(nova / f)
+    assert (tmp_path / "velho.onnx").read_bytes() == b"velho"  # só o link some, nunca o alvo
+
+
+def test_link_models_recusa_um_arquivo_de_verdade(monkeypatch, tmp_path):
+    res = _pacote_falso(monkeypatch, tmp_path)
+    res.mkdir(parents=True)
+    (res / "embedding_model.onnx").write_bytes(b"do pacote")
+    with pytest.raises(SystemExit, match="BLOQUEIO"):
+        cc._link_models(str(tmp_path))
+    assert (res / "embedding_model.onnx").read_bytes() == b"do pacote"
+    assert not os.path.islink(res / "embedding_model.onnx")
