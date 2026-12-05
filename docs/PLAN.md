@@ -2101,6 +2101,7 @@ The text is ready to send as it is.
     - **any other result, or the graph does not load:** write the numbers and stop; BLOQUEIO to the planner.
   - **Rules:** step 2's Fail stays in this record. A fix may use only what item 1 and the notebook show; no array, constant or name is read out of the upstream files, and every variant tried is written here. Step 2 runs at most once more; its result is written next to the first, the last one written before T27 is the one T27 follows, and a second Fail is final.
   - **Colab:** 0 h of T4. ≈ 0.4–1.0 h of CPU runtime from boot ‡: the attach 0.15–0.81 h [run: block D; step 2], the toolchain 1 min 21 s [run: step 2], the script and the copies ≈ 0.2 h ‡. Outside blocks 1 and 2: the owner's approval (D4).
+  - **Published (2026-12-05):** T29 step 2's record (no clean chain), its carry into T27, T28 and the release note, and step 4's text were published as `92b81dc` on `origin/main`; CI run 47525445941 passed on Python 3.11 and 3.13. Step 4 has not run.
 - **Acceptance:**
   - [x] `tests/test_clean_chain.py` passes locally and in CI (numpy only), including the clean-room test and the archive constants. (`45f344b`: `35 passed` locally, Python 3.12.3, 2026-12-05; CI run 47499877442 passed on Python 3.11 and 3.13.)
   - [x] The archive matched its size and sha256 in the runtime. (`origem ok`, step 2's record.)
