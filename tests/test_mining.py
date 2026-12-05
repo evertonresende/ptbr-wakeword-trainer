@@ -144,3 +144,23 @@ def test_feat_mined_do_mine_passa_no_drop_com_os_mesmos_bytes_da_cabeca(monkeypa
     with open(copia, "wb") as f:
         f.write(b"outra cabeca")
     assert cache._derruba(monkeypatch, base, capsys) == ["feat_mined.npy"]
+
+
+def test_feat_musan_da_r1_cai_sem_a_variavel_e_leva_o_feat_mined_junto(monkeypatch, tmp_path, capsys):
+    # sem WW_MUSAN_TRAIN=1 o mine nunca pontua o MUSAN: o feat_musan de um cache da R1 cai no drop
+    base = str(tmp_path)
+    monkeypatch.setattr(ww, "ROOT", base)
+    os.makedirs(os.path.join(base, "work"))
+    with open(ww.path("work", "split.json"), "w", encoding="utf-8") as f:
+        json.dump({"val": {"musan": ["a.wav"]}, "test": {"musan": ["b.wav"]}}, f)
+    cabeca = os.path.join(base, "head.pt")
+    with open(cabeca, "wb") as f:
+        f.write(b"cabeca")
+    monkeypatch.setenv("WW_MINE_HEAD", cabeca)
+    monkeypatch.setenv("WW_MUSAN_TRAIN", "1")
+    for k in ("musan", "mined"):
+        np.save(ww.path("work", f"feat_{k}.npy"), np.zeros((1, 16, 96), np.float16))
+    ww.record_files(["feat_musan.npy", "feat_mined.npy"], False)
+    assert ww.cmd_drop(False) == []
+    monkeypatch.delenv("WW_MUSAN_TRAIN")
+    assert ww.cmd_drop(False) == ["feat_mined.npy", "feat_musan.npy"]

@@ -2266,3 +2266,75 @@ def test_lote_da_r0_e_da_r1_tem_1024_negativas(monkeypatch, tmp_path):
     lote = _lote(monkeypatch, base, partes, WW_MUSAN_TRAIN="1")
     assert lote == dict(R0_LOTE, speech=512, musan=64) and sum(lote.values()) == 1024
     assert _lote(monkeypatch, base, dict(partes, musan=0), WW_MUSAN_TRAIN="1") == R0_LOTE
+
+
+
+
+# ---------------------------------------------------------------- o lote inicial do cmd_train (T25)
+_PARTES_DO_LOTE = ("pos", "neg", "sent", "speech", "noise", "musan", "mined")
+
+
+class _Fim(Exception):
+    pass
+
+
+def _lote_inicial(monkeypatch, base, **env):
+    """O `cmd_train` de verdade, com um torch falso, até o lote inicial: [(parte, linhas sorteadas)].
+
+    Cada feat_<parte>.npy tem como valor o índice da parte em _PARTES_DO_LOTE, e assim o lote diz de onde veio.
+    """
+    import types
+    os.makedirs(os.path.join(base, "work"), exist_ok=True)
+    monkeypatch.setattr(ww, "ROOT", base)
+    for i, k in enumerate(_PARTES_DO_LOTE):
+        np.save(os.path.join(base, "work", f"feat_{k}.npy"), np.full((3, 16, 96), i, np.float16))
+    for k in ("WW_MUSAN_TRAIN", "WW_MINE"):
+        monkeypatch.delenv(k, raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+
+    class F:
+        def __init__(self, a):
+            self.a = a
+
+        def __len__(self):
+            return len(self.a)
+
+        def __getitem__(self, i):
+            return F(self.a[i])
+
+        def to(self, *a, **k):
+            return self
+
+        float = to
+        __add__ = __mul__ = __rmul__ = lambda self, o: self
+
+    pos = []
+
+    def cat(xs):
+        raise _Fim([(_PARTES_DO_LOTE[int(x.a[0, 0, 0])], len(x)) for x in xs])
+
+    fake = types.SimpleNamespace(
+        manual_seed=lambda s: None, from_numpy=F, randint=lambda alto, forma, device=None: np.zeros(forma[0], int),
+        randn_like=lambda x: pos.append(len(x)) or x, cat=cat,
+        optim=types.SimpleNamespace(AdamW=lambda *a, **k: None),
+        nn=types.SimpleNamespace(BCEWithLogitsLoss=lambda: None))
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    monkeypatch.setattr(ww, "device", lambda: "cpu")
+    monkeypatch.setattr(ww, "streams", lambda small, splits: {"val": None})
+    monkeypatch.setattr(ww, "build_head", lambda: types.SimpleNamespace(
+        to=lambda d: types.SimpleNamespace(parameters=lambda: [], train=lambda: None)))
+    with pytest.raises(_Fim) as e:
+        ww.cmd_train(False)
+    return pos, e.value.args[0]
+
+
+def test_o_lote_inicial_do_cmd_train_tem_256_positivas_e_as_1024_negativas_da_receita(monkeypatch, tmp_path):
+    base = [("neg", 256), ("sent", 128)]
+    casos = [({}, base + [("speech", 576), ("noise", 64)]),
+             ({"WW_MUSAN_TRAIN": "1"}, base + [("speech", 512), ("noise", 64), ("musan", 64)]),
+             ({"WW_MINE": "1"}, base + [("speech", 448), ("noise", 64), ("mined", 128)]),
+             ({"WW_MUSAN_TRAIN": "1", "WW_MINE": "1"}, base + [("speech", 384), ("noise", 64), ("musan", 64), ("mined", 128)])]
+    for i, (env, esperado) in enumerate(casos):
+        pos, neg = _lote_inicial(monkeypatch, str(tmp_path / str(i)), **env)
+        assert pos == [256] and neg == esperado and sum(n for _, n in neg) == 1024, env
