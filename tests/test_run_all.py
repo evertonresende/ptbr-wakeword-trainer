@@ -131,7 +131,8 @@ def montar_artefatos(base):
 
 
 def rodar(base, small=False, fail=None, save=None, mtime=None, gen_parts=None, log=None, **extra):
-    """`extra` leva as outras variáveis do script: dev_only=True, cache=<pasta>, test_cache=<pasta>, head=<pasta>.
+    """`extra` leva as outras variáveis do script: dev_only=True, cache=<pasta>, test_cache=<pasta>, head=<pasta>,
+    musan_train=True, mine=True, mine_head=<arquivo>.
     `mtime` é a data que o python falso dá ao que escreve em out/ (ver STUB_MTIME)."""
     env = dict(os.environ)
     env.pop("STUB_MTIME", None)
@@ -141,7 +142,7 @@ def rodar(base, small=False, fail=None, save=None, mtime=None, gen_parts=None, l
     env["STUB_RECORD"] = os.path.join(base, "chamadas.txt")
     env["REAL_PY"] = sys.executable
     for chave in ("WW_SMALL", "WW_FAIL", "GEN_PARTS", "WW_SAVE", "WW_DEV_ONLY", "WW_CACHE", "WW_TEST_CACHE",
-                  "WW_HEAD", "WW_WORD"):
+                  "WW_HEAD", "WW_WORD", "WW_MUSAN_TRAIN", "WW_MINE", "WW_MINE_HEAD"):
         env.pop(chave, None)
     if small:
         env["WW_SMALL"] = "1"
@@ -1603,3 +1604,39 @@ if __name__ == "__main__":
                 with tempfile.TemporaryDirectory() as d:
                     fn(d)
             print("ok", nome)
+
+
+# ---------------------------------------------------------------- R1 e R2 (T25)
+def nomes_das_etapas(base):
+    return [linha.split(" ", 1)[1] for linha in stages(base)]
+
+
+def test_wwmine_roda_o_mine_entre_o_feats_e_o_train_e_publica_o_log(tmp_path):
+    base, destino = str(tmp_path / "run"), str(tmp_path / "save")
+    montar(base)
+    r = rodar(base, save=destino, mine=True, mine_head=str(tmp_path / "head.pt"))
+    assert r.returncode == 0, r.stderr
+    assert etapas(base) == ["data", "gen", "gen", "gen", "feats", "mine", "train", "eval", "bench"]
+    nomes = nomes_das_etapas(base)
+    assert nomes[nomes.index("mine") + 1] == "train"
+    assert "mine.log" in lista(destino)
+    assert "WW_MINE: 1" in run_info(base).splitlines()
+
+
+def test_mine_que_falha_para_antes_do_train_e_publica_o_log(tmp_path):
+    base, destino = str(tmp_path / "run"), str(tmp_path / "save")
+    montar(base)
+    r = rodar(base, save=destino, mine=True, fail="ww.py mine")
+    assert r.returncode != 0 and any("FAILED" in l for l in stages(base))
+    assert "train" not in etapas(base) and "mine.log" in lista(destino)
+
+
+def test_sem_wwmine_igual_a_1_nao_ha_mine_e_o_run_info_registra_as_duas_variaveis(tmp_path):
+    for valor in (None, "0"):
+        base = str(tmp_path / f"run{valor}")
+        montar(base)
+        r = rodar(base, mine=valor, musan_train=True)
+        assert r.returncode == 0, r.stderr
+        assert "mine" not in etapas(base) and "mine" not in nomes_das_etapas(base)
+        linhas = run_info(base).splitlines()
+        assert f"WW_MINE: {valor or ''}" in linhas and "WW_MUSAN_TRAIN: 1" in linhas

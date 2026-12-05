@@ -25,6 +25,9 @@
 #   o conteúdo dele contra o report.json dessa pasta (a lista de shards de cada split, na ordem, e o sha256 de cada um).
 # WW_TEST_CACHE=<pasta de save da R0> = desempacota o test.tar dela (não vale com WW_SMALL nem WW_DEV_ONLY).
 # WW_HEAD=<pasta de save do run escolhido> = copia head.pt e o ONNX dela para out/ e pula o train.
+# WW_MUSAN_TRAIN=1 = o feats faz o feat_musan, a fatia de treino do MUSAN, e o train o usa (R1, T25).
+# WW_MINE=1 com WW_MINE_HEAD=<head.pt> = o `mine` roda antes do train e guarda em feat_mined.npy as janelas
+#   negativas de treino que essa cabeça pontua com ≥ 0,5, e o train as usa (R2, T25). Com WW_HEAD, nem um nem outro.
 set -e
 cd "$(dirname "$0")/.."
 st() { echo "$(date -u +%H:%M:%S) $*" >> stage.txt; }
@@ -172,6 +175,8 @@ info "commit: $(git rev-parse HEAD 2>/dev/null || echo none)"
 info "command: bash colab/run_all.sh"
 info "WW_SMALL: ${WW_SMALL:-}"
 info "WW_DEV_ONLY: ${WW_DEV_ONLY:-}"
+info "WW_MUSAN_TRAIN: ${WW_MUSAN_TRAIN:-}"
+info "WW_MINE: ${WW_MINE:-}"
 if gpu_out=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null); then
   gpu=$(printf '%s\n' "$gpu_out" | head -1)
 else
@@ -249,6 +254,7 @@ if [ -n "${WW_HEAD:-}" ]; then
   info "head: $(sha256sum out/head.pt | cut -d' ' -f1)"
   info "onnx: $(sha256sum "out/$onnx.onnx" | cut -d' ' -f1)"
 else
+  if [ "${WW_MINE:-}" = "1" ]; then st mine; pub+=(mine.log); python ww.py mine "${ARGS[@]}" > mine.log 2>&1; fi
   st train; pub+=(train.log); python ww.py train "${ARGS[@]}" > train.log 2>&1
   pub+=(out/head.pt out/val_pick.json ${onnx:+"out/$onnx.onnx"})
 fi
