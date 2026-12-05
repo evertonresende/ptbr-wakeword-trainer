@@ -2052,7 +2052,7 @@ def pick(curve, max_fa=0.5, max_hard=0.10):
 
 
 # As partes novas do treino (T25): o nome, a variável que a liga e quantas das 576 linhas de `speech` ela toma.
-EXTRA_PARTS = (("musan", "WW_MUSAN_TRAIN", 64),)
+EXTRA_PARTS = (("musan", "WW_MUSAN_TRAIN", 64), ("mined", "WW_MINE", 128))
 
 
 def train_parts():
@@ -2072,6 +2072,51 @@ def train_mix(sizes):
             mix[k] = n
             mix["speech"] -= n
     return mix
+
+
+def mine_inputs():
+    """As partes negativas de treino que o `mine` pontua, e de que o feat_mined é feito: nunca dev nem teste."""
+    return [f for f in ("feat_speech.npy", "feat_sent.npy", "feat_noise.npy", "feat_musan.npy")
+            if os.path.exists(path("work", f))]
+
+
+def mine_windows(names, score, thr=0.5, chunk=50000):
+    """As janelas das partes `names` de work/ que `score` pontua com ≥ `thr`, em float16 `(n, 16, 96)`."""
+    out = []
+    for n in names:
+        a = np.load(path("work", n), mmap_mode="r")
+        for i in range(0, len(a), chunk):
+            w = np.asarray(a[i: i + chunk])
+            out.append(w[np.asarray(score(w.astype(np.float32))) >= thr])
+    return np.concatenate(out).astype(np.float16)
+
+
+def head_scorer(fn):
+    """A nota (sigmoide) da cabeça salva em `fn` para janelas float32 `(n, 16, 96)`, na CPU, como no `eval`."""
+    import torch
+    net = build_head()
+    net.load_state_dict(torch.load(fn))
+    net.eval()
+
+    def score(x):
+        with torch.no_grad():
+            return torch.sigmoid(net(torch.from_numpy(x))).squeeze(1).numpy()
+    return score
+
+
+def cmd_mine(small):
+    """R2 (T25): grava em work/feat_mined.npy as janelas negativas de treino que a cabeça de WW_MINE_HEAD
+    pontua com ≥ 0,5. Zero janelas dá um arquivo vazio, e o treino segue com o lote sem mineração.
+    """
+    head = os.environ.get("WW_MINE_HEAD", "")
+    if not os.path.isfile(head):
+        raise SystemExit("BLOQUEIO: WW_MINE_HEAD precisa ser o arquivo head.pt da cabeça que minera")
+    fn = path("work", "feat_mined.npy")
+    if not os.path.exists(fn):  # um feat_mined que passou no drop é desta cabeça e destas partes
+        np.save(fn, mine_windows(mine_inputs(), head_scorer(head)))
+        record_files(["feat_mined.npy"], small)
+    print(f"mine_head: {sha256_file(head)}")
+    print(f"mined: {len(np.load(fn, mmap_mode='r'))}", flush=True)
 
 
 def cmd_train(small):
@@ -2399,8 +2444,7 @@ def provenance_from(name):
     if name == "feat_sent.npy":
         return sorted(_files_sha("clips_sent_train*.npz"))
     if name == "feat_mined.npy":
-        return [f for f in ("feat_speech.npy", "feat_sent.npy", "feat_noise.npy", "feat_musan.npy")
-                if os.path.exists(path("work", f))]
+        return mine_inputs()
     if _DEV_STREAM.match(name):
         return sorted(_dev_clips())
     return []
@@ -2772,7 +2816,7 @@ def check_stamp(word, small, stamp=None):
 def main(argv=None):
     global PART, DEV_ONLY
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["data", "gen", "feats", "train", "eval", "all", "real", "drop", "cache", "bench"])
+    ap.add_argument("cmd", choices=["data", "gen", "feats", "mine", "train", "eval", "all", "real", "drop", "cache", "bench"])
     ap.add_argument("arg", nargs="?")
     ap.add_argument("rest", nargs="*")
     ap.add_argument("--small", action="store_true")
@@ -2797,7 +2841,7 @@ def main(argv=None):
         if c == "feats":
             cmd_feats(a.small, a.only.split(",") if a.only else None)
             continue
-        {"data": cmd_data, "gen": cmd_gen, "train": cmd_train, "eval": cmd_eval, "drop": cmd_drop,
+        {"data": cmd_data, "gen": cmd_gen, "mine": cmd_mine, "train": cmd_train, "eval": cmd_eval, "drop": cmd_drop,
          "bench": cmd_bench}[c](a.small)
 
 
