@@ -1016,6 +1016,21 @@ def speech_files(role, small):
     return out
 
 
+def musan_train_files(small):
+    """A fatia de treino do MUSAN (R1, T25): os arquivos mantidos fora das fatias de dev e test do split.
+
+    As fatias vêm do `work/split.json` que a R0 gravou, e os arquivos delas ficam fora. No small,
+    só os 40 do começo da lista ordenada, como a fala real do treino.
+    """
+    sp = load_split()
+    if not sp:
+        raise SystemExit("BLOQUEIO: falta work/split.json para separar a fatia de treino do MUSAN de dev e test")
+    held = {os.path.normpath(path(rel)) for s in ("val", "test") for rel in sp[s]["musan"]}
+    music, noise, _ = _musan_files()
+    out = [f for f in sorted(music + noise) if os.path.normpath(f) not in held]
+    return out[:40] if small else out
+
+
 def sentences(role):
     sub = {"train": "train", "val": "dev", "test": "test"}[role]
     rows = [l.split("\t")[2] for l in open(path("data", "fleurs", f"{sub}.tsv"), encoding="utf-8")]
@@ -1377,6 +1392,11 @@ def cmd_feats(small, only=None):
         clips, _ = load_clips(path("work", "clips_sent_train.npz"))
         return parallel_windows([("sent", c) for c in clips], stride=2, pad=SR, seed=100)[0]
 
+    def musan():
+        files = musan_train_files(small)
+        p(f"musan de treino: {len(files)} arquivos")
+        return parallel_windows([("musan", f) for f in files], stride=4, seed=20_000)[0]
+
     part("speech", speech)
     part("noise", noise)
     # receita da rodada 1 (a escolhida). A rodada 2 (end_jitter=0.8, 6 cópias) achou mais (84%), mas com 2 FA/h e
@@ -1385,6 +1405,8 @@ def cmd_feats(small, only=None):
     part("pos", placed("pos", 4, 71, end_jitter=jit))
     part("neg", placed("neg", 3, 72, end_jitter=jit))
     part("sent", sent)
+    if os.environ.get("WW_MUSAN_TRAIN") == "1":  # R1 (T25); o fundo do placed() segue a lista da R0
+        part("musan", musan)
 
 
 # ---------------------------------------------------------------- streams (val/test)
@@ -2029,19 +2051,42 @@ def pick(curve, max_fa=0.5, max_hard=0.10):
     return max(ok, key=lambda r: (r["recall"], -r["thr"])) if ok else None
 
 
+# As partes novas do treino (T25): o nome, a variável que a liga e quantas das 576 linhas de `speech` ela toma.
+EXTRA_PARTS = (("musan", "WW_MUSAN_TRAIN", 64),)
+
+
+def train_parts():
+    """As partes de work/ que o treino lê: as cinco da R0 e as partes novas com a variável em 1."""
+    return ["pos", "neg", "sent", "speech", "noise"] + [k for k, env, _ in EXTRA_PARTS if os.environ.get(env) == "1"]
+
+
+def train_mix(sizes):
+    """Quantas linhas por parte entram nas 1.024 negativas de um lote; `sizes` é {parte: linhas}.
+
+    O lote da R0 é 256 `neg`, 128 `sent`, 576 `speech` e 64 `noise`, nesta ordem, que é a dos sorteios. As
+    partes novas com linhas tomam as delas das 576 de `speech`; vazia ou ausente, a parte fica fora do lote.
+    """
+    mix = {"neg": 256, "sent": 128, "speech": 576, "noise": 64}
+    for k, _, n in EXTRA_PARTS:
+        if sizes.get(k):
+            mix[k] = n
+            mix["speech"] -= n
+    return mix
+
+
 def cmd_train(small):
     import torch
     torch.manual_seed(0)
     dev = device()
     st = streams(small, ("val",))["val"]  # antes das features: o stream é o pico de memória
     # fp16 como está no disco (metade da memória); cada lote vira float32 na hora
-    T = {k: torch.from_numpy(np.load(path("work", f"feat_{k}.npy"))).to(dev) for k in ("pos", "neg", "sent", "speech", "noise")}
+    T = {k: torch.from_numpy(np.load(path("work", f"feat_{k}.npy"))).to(dev) for k in train_parts()}
     p("treino:", {k: len(v) for k, v in T.items()})
     net = build_head().to(dev)
     opt = torch.optim.AdamW(net.parameters(), lr=1e-3, weight_decay=1e-3)
     bce = torch.nn.BCEWithLogitsLoss()
     steps = 1500 if small else 20000
-    mix = {"neg": 256, "sent": 128, "speech": 576, "noise": 64}
+    mix = train_mix({k: len(v) for k, v in T.items()})
     best = None
     for s in range(steps):
         net.train()

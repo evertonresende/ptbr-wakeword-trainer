@@ -2175,3 +2175,94 @@ def test_third_party_tem_a_linha_do_musan():
     assert "cc0" in l and "cc by" in l and "music" in l
     assert "noise" in l or "ruído" in l
     assert "not run" in l or "drop" in l or "count" in l
+
+
+# ---------------------------------------------------------------- R1: a fatia de treino do MUSAN (T25)
+def test_fatia_de_treino_do_musan_e_o_resto_do_sorteio_sem_arquivo_de_dev_nem_de_test(tmp_path):
+    for musica in (False, True):  # sem música mantida o sorteio é só do ruído; com ela, da música e do ruído
+        base = str(tmp_path / f"musica_{musica}")
+        _tree(base, readers=30, music_license=musica, musan_noise=40)
+        with _Root(base, _fake_seconds):
+            sp = ww.build_split(False)
+            treino = ww.musan_train_files(False)
+            music, noise, _ = ww._musan_files()
+            resto = ww._split_musan(music + noise, False)[2]
+        fatias = {os.path.join(base, rel) for s in ("val", "test") for rel in sp[s]["musan"]}
+        assert treino and fatias and not set(treino) & fatias
+        assert treino == sorted(resto)  # o protocolo: o resto da ordem sorteada é a fatia de treino
+        assert len(treino) + len(fatias) == 40 + 4 * musica
+        assert bool(set(music) & set(treino)) == musica  # com música mantida, o treino tem música
+
+
+def test_fatia_de_treino_do_musan_pede_o_split_e_no_small_fica_em_40(tmp_path):
+    base = str(tmp_path)
+    musan = _musan_tree(base, {}, ruido=50, musica=0)
+    with _Root(base):
+        with pytest.raises(SystemExit) as e:
+            ww.musan_train_files(False)  # sem split.json, o MUSAN inteiro nunca vira treino
+        assert "BLOQUEIO" in str(e.value)
+        os.makedirs(os.path.join(base, "work"))
+        rel = [os.path.relpath(os.path.join(musan, "noise", f"n{i}.wav"), base) for i in range(2)]
+        with open(os.path.join(base, "work", "split.json"), "w", encoding="utf-8") as f:
+            json.dump({"val": {"musan": rel[:1]}, "test": {"musan": rel[1:]}}, f)
+        assert len(ww.musan_train_files(False)) == 48
+        assert len(ww.musan_train_files(True)) == 40
+
+
+def _feats_de_mentira(monkeypatch, base, fundos):
+    """O `cmd_feats` de verdade com as extrações falsas; `fundos` anota a lista de fala do `Backgrounds`."""
+    import types
+    os.makedirs(os.path.join(base, "work"), exist_ok=True)
+    monkeypatch.setattr(ww, "ROOT", base)
+    monkeypatch.setattr(ww, "speech_files", lambda role, small: ["data/fleurs/train/a.wav"])
+    monkeypatch.setattr(ww, "musan_train_files", lambda small: ["data/musan/musan/noise/n9.wav"])
+    monkeypatch.setattr(ww, "parallel_windows",
+                        lambda items, **kw: (np.zeros((len(items), 16, 96), np.float32), {}))
+    monkeypatch.setattr(ww, "features", lambda ncpu=None: types.SimpleNamespace(
+        embed_clips=lambda x, **kw: np.zeros((len(x), 16, 96), np.float32)))
+    monkeypatch.setattr(ww, "Backgrounds", lambda files, rng, max_files=300: fundos.append(list(files)))
+    monkeypatch.setattr(ww, "place", lambda *a, **k: np.zeros(ww.CLIP, np.float32))
+    monkeypatch.setattr(ww, "colored_noise", lambda n, rng, alpha: np.zeros(n))
+    monkeypatch.setattr(ww, "load_clips", lambda fn: ([np.zeros(10, np.float32)], None))
+
+
+def test_feats_sem_ww_musan_train_e_o_da_r0_e_com_ela_o_fundo_nao_muda(monkeypatch, tmp_path):
+    feitos, fundos = {}, {}
+    for valor in ("", "1"):
+        base = str(tmp_path / f"run{valor}")
+        fundos[valor] = []
+        _feats_de_mentira(monkeypatch, base, fundos[valor])
+        monkeypatch.setenv("WW_MUSAN_TRAIN", valor)
+        ww.cmd_feats(False)
+        feitos[valor] = sorted(n for n in os.listdir(os.path.join(base, "work")) if n.startswith("feat_"))
+    r0 = ["feat_neg.npy", "feat_noise.npy", "feat_pos.npy", "feat_sent.npy", "feat_speech.npy"]
+    assert feitos[""] == r0 and feitos["1"] == sorted(r0 + ["feat_musan.npy"])
+    assert np.load(os.path.join(str(tmp_path / "run1"), "work", "feat_musan.npy")).shape == (1, 16, 96)
+    # o placed() tira o fundo da lista de fala da R0, com ou sem a fatia do MUSAN
+    assert fundos[""] == fundos["1"] == [["data/fleurs/train/a.wav"]] * 2
+
+
+R0_LOTE = {"neg": 256, "sent": 128, "speech": 576, "noise": 64}
+
+
+def _lote(monkeypatch, base, linhas, **env):
+    """As linhas por parte nas negativas de um lote, de arrays falsos em work/, como o `cmd_train` lê."""
+    os.makedirs(os.path.join(base, "work"), exist_ok=True)
+    monkeypatch.setattr(ww, "ROOT", base)
+    for k, n in linhas.items():
+        np.save(os.path.join(base, "work", f"feat_{k}.npy"), np.zeros((n, 16, 96), np.float16))
+    for k in ("WW_MUSAN_TRAIN", "WW_MINE"):
+        monkeypatch.delenv(k, raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    return ww.train_mix({k: len(np.load(ww.path("work", f"feat_{k}.npy"))) for k in ww.train_parts()})
+
+
+def test_lote_da_r0_e_da_r1_tem_1024_negativas(monkeypatch, tmp_path):
+    base = str(tmp_path)
+    partes = {k: 5 for k in ("pos", "neg", "sent", "speech", "noise", "musan")}
+    lote = _lote(monkeypatch, base, partes)  # o feat_musan existe, mas sem a variável fica fora
+    assert lote == R0_LOTE and list(lote) == list(R0_LOTE)  # a ordem também: é a dos sorteios da R0
+    lote = _lote(monkeypatch, base, partes, WW_MUSAN_TRAIN="1")
+    assert lote == dict(R0_LOTE, speech=512, musan=64) and sum(lote.values()) == 1024
+    assert _lote(monkeypatch, base, dict(partes, musan=0), WW_MUSAN_TRAIN="1") == R0_LOTE
