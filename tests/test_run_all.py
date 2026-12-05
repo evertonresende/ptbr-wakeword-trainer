@@ -36,6 +36,10 @@ fi
 if [ "$1" = "ww.py" ] && [ "$2" = "cache" ]; then
   exec "$REAL_PY" "$@"
 fi
+# o `drop` de verdade só quando o teste pede: a linha `cache_drop:` sai das regras de proveniência
+if [ "$1" = "ww.py" ] && [ "$2" = "drop" ] && [ -n "${STUB_REAL_DROP:-}" ]; then
+  exec "$REAL_PY" "$@"
+fi
 if [ -n "${WW_FAIL:-}" ] && [ "$*" = "$WW_FAIL" ]; then
   echo "stub falhou de propósito: $*" >&2
   exit 1
@@ -1640,3 +1644,60 @@ def test_sem_wwmine_igual_a_1_nao_ha_mine_e_o_run_info_registra_as_duas_variavei
         assert "mine" not in etapas(base) and "mine" not in nomes_das_etapas(base)
         linhas = run_info(base).splitlines()
         assert f"WW_MINE: {valor or ''}" in linhas and "WW_MUSAN_TRAIN: 1" in linhas
+
+
+def test_chamada_da_t27_sobre_a_r2_vencedora_nao_minera_nem_treina_e_confere_tudo_antes_do_eval(
+        tmp_path, monkeypatch):
+    # A T27 sobre a R2: WW_CACHE e WW_HEAD na pasta da R2, WW_TEST_CACHE na da R0, as variáveis da R2 e sem
+    # WW_DEV_ONLY. O work/ da R2 tem registros de verdade, e o `drop` também é o de verdade.
+    import numpy as np
+    sys.path.insert(0, RAIZ)
+    import ww
+    r2, r0, base, obra = (str(tmp_path / n) for n in ("r2", "r0", "run", "obra"))
+    minou = str(tmp_path / "cabeca_que_minerou.pt")
+    with open(minou, "wb") as f:
+        f.write(b"cabeca que minerou")
+    monkeypatch.setattr(ww, "ROOT", obra)
+    monkeypatch.setenv("WW_MINE_HEAD", minou)
+    monkeypatch.delenv("WW_MLS_TRAIN_FILES", raising=False)
+    os.makedirs(os.path.join(obra, "work"))
+    ww.check_stamp(ww.WORD, False)
+    with open(ww.path("work", "split.json"), "w", encoding="utf-8") as f:
+        json.dump({"train_readers": [1], "val": {"readers": [9], "musan": []},
+                   "test": {"readers": [8], "musan": []}}, f)
+    for k in ("speech", "sent", "noise", "mined"):
+        np.save(ww.path("work", f"feat_{k}.npy"), np.full((2, 16, 96), len(k), np.float16))
+    ww.record_files(["feat_speech.npy", "feat_sent.npy", "feat_noise.npy", "feat_mined.npy"], False)
+    dev = stream_falso("val")
+    escrever_work(obra, dev)
+    ww.record_stream("val", [ww.path("work", n) for n in dev if n.endswith(".npz")], False)
+    arq = {}
+    for n in os.listdir(ww.path("work")):
+        with open(ww.path("work", n), "rb") as f:
+            arq[n] = f.read()
+    os.makedirs(r2)
+    fazer_tar(os.path.join(r2, "work.tar"), arq)
+    cab, onnx = b"cabeca da r2", b"onnx da r2"
+    for n, d in (("head.pt", cab), ("jabuti.onnx", onnx)):
+        with open(os.path.join(r2, n), "wb") as f:
+            f.write(d)
+    relatorio(r2, shards_sha256={"val": shards_de(dev)}, head_sha256=sha_de(cab), onnx_sha256=sha_de(onnx))
+    teste = stream_falso("test")
+    os.makedirs(r0)
+    fazer_tar(os.path.join(r0, "test.tar"), teste)
+    relatorio(r0, shards_sha256={"val": shards_de(dev), "test": shards_de(teste)})
+    montar(base)
+    monkeypatch.setenv("STUB_REAL_DROP", "1")
+    r = rodar(base, cache=r2, head=r2, test_cache=r0, mine=True, mine_head=minou)
+    assert r.returncode == 0, r.stderr
+    assert "mine" not in etapas(base) and "train" not in etapas(base)
+    with open(os.path.join(base, "drop.log"), encoding="utf-8") as f:
+        assert "cache_drop: \n" in f.read()  # o drop de verdade rodou, e o cache_drop ficou vazio
+    assert [l for l in run_info(base).splitlines() if l.startswith("cache_drop:")] == ["cache_drop: "]
+    assert {"feat_mined.npy", "feat_speech.npy"} <= set(snapshots(base)["eval"][0][0])
+    assert set(teste) <= set(snapshots(base)["eval"][0][0])  # o teste da R0 está em work/ antes do eval
+    # as três conferências de hash vêm antes do eval, todas contra o report.json da pasta da própria flag
+    feitas = [c[1:] for c in chamadas(base)]
+    i = feitas.index(["eval"])
+    for alvo in (["cache", "verify", "dev", r2], ["cache", "verify", "test", r0], ["cache", "verify", "head", r2]):
+        assert feitas.index(alvo) < i, alvo
