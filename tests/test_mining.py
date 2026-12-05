@@ -6,6 +6,7 @@ o torch fica de fora. Os registros e o `drop` são os de verdade.
 Roda com `.venv/bin/python -m pytest -q tests/test_mining.py`.
 """
 import builtins
+import contextlib
 import json
 import os
 import shutil
@@ -164,3 +165,52 @@ def test_feat_musan_da_r1_cai_sem_a_variavel_e_leva_o_feat_mined_junto(monkeypat
     assert ww.cmd_drop(False) == []
     monkeypatch.delenv("WW_MUSAN_TRAIN")
     assert ww.cmd_drop(False) == ["feat_mined.npy", "feat_musan.npy"]
+
+
+def test_head_scorer_poe_a_rede_em_eval_aplica_a_sigmoide_e_recebe_float32(monkeypatch, tmp_path):
+    # torch falso, mas o caminho é o de verdade: mine_windows -> head_scorer -> rede -> sigmoide
+    import types
+    base = str(tmp_path)
+    os.makedirs(os.path.join(base, "work"))
+    monkeypatch.setattr(ww, "ROOT", base)
+    janelas = np.stack([np.full((16, 96), v, np.float16) for v in (0.0, 1.0, 2.0)])
+    np.save(os.path.join(base, "work", "feat_speech.npy"), janelas)
+    modos = []
+
+    class T:
+        def __init__(self, a):
+            self.a = a
+
+        def squeeze(self, d):
+            return T(self.a.squeeze(d))
+
+        def numpy(self):
+            return self.a
+
+    class Rede:
+        eval_ligado = False
+
+        def load_state_dict(self, sd):
+            assert sd == "pesos"
+
+        def eval(self):
+            self.eval_ligado = True
+
+        def __call__(self, t):
+            modos.append(self.eval_ligado)
+            return T((t.a.mean(axis=(1, 2)) - 1)[:, None])  # logits -1, 0, 1
+
+    def de_numpy(x):
+        assert x.dtype == np.float32  # float16 quebraria a rede real
+        return T(x)
+
+    fake = types.SimpleNamespace(
+        load=lambda fn: "pesos", no_grad=lambda: contextlib.nullcontext(), from_numpy=de_numpy,
+        sigmoid=lambda t: T(1 / (1 + np.exp(-t.a))))
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    monkeypatch.setattr(ww, "build_head", Rede)
+    score = ww.head_scorer(os.path.join(base, "head.pt"))
+    achado = ww.mine_windows(["feat_speech.npy"], score)
+    assert modos == [True]  # eval ligado antes da primeira nota
+    # com a sigmoide as notas são 0,27, 0,5 e 0,73; sem ela os logits -1, 0 e 1 só deixariam passar a última
+    assert achado[:, 0, 0].tolist() == [1.0, 2.0]
