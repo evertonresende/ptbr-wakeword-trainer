@@ -146,7 +146,8 @@ def rodar(base, small=False, fail=None, save=None, mtime=None, gen_parts=None, l
     env["STUB_RECORD"] = os.path.join(base, "chamadas.txt")
     env["REAL_PY"] = sys.executable
     for chave in ("WW_SMALL", "WW_FAIL", "GEN_PARTS", "WW_SAVE", "WW_DEV_ONLY", "WW_CACHE", "WW_TEST_CACHE",
-                  "WW_HEAD", "WW_WORD", "WW_MUSAN_TRAIN", "WW_MINE", "WW_MINE_HEAD"):
+                  "WW_HEAD", "WW_WORD", "WW_MUSAN_TRAIN", "WW_MINE", "WW_MINE_HEAD",
+                  "WW_CV", "WW_CLONE", "MDC_API_KEY", "WW_CV_FAILED"):
         env.pop(chave, None)
     if small:
         env["WW_SMALL"] = "1"
@@ -1701,3 +1702,93 @@ def test_chamada_da_t27_sobre_a_r2_vencedora_nao_minera_nem_treina_e_confere_tud
     i = feitas.index(["eval"])
     for alvo in (["cache", "verify", "dev", r2], ["cache", "verify", "test", r0], ["cache", "verify", "head", r2]):
         assert feitas.index(alvo) < i, alvo
+
+
+# ---------------------------------------------------------------- Common Voice e clonagem (T26 / T27)
+SETUP_SH = os.path.join(RAIZ, "colab", "setup.sh")
+
+
+def test_setup_sh_tem_sintaxe_valida():
+    r = subprocess.run(["bash", "-n", SETUP_SH], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_run_info_registra_ww_cv_e_ww_clone(tmp_path):
+    base = str(tmp_path)
+    montar(base)
+    r = rodar(base, cv=True, clone=True)
+    assert r.returncode == 0, r.stderr
+    linhas = run_info(base).splitlines()
+    assert "WW_CV: 1" in linhas and "WW_CLONE: 1" in linhas
+
+
+def test_falha_cv_com_ww_head_vai_ate_alldone_e_sem_ww_head_falha(tmp_path):
+    # Prepara cabeçalho de WW_HEAD + cache R3 com stream suplementar pré-existente
+    cab, onnx = b"cabeca r3", b"onnx r3"
+    r3 = str(tmp_path / "r3")
+    os.makedirs(r3)
+    for n, d in (("head.pt", cab), ("jabuti.onnx", onnx)):
+        with open(os.path.join(r3, n), "wb") as f:
+            f.write(d)
+    dev = stream_falso("val")
+    dev_extra = dict(dev, **{
+        "stamp.json": b"{}",
+        "stream_val_extra_0.npz": b"extra0",
+        "stream_val_extra_1.npz": b"extra1",
+    })
+    fazer_tar(os.path.join(r3, "work.tar"), dev_extra)
+    relatorio(r3, shards_sha256={"val": shards_de(dev)}, head_sha256=sha_de(cab), onnx_sha256=sha_de(onnx))
+
+    # Hook que no estágio `data` executa a regra real do ww.py com download_cv falhando
+    cv_py_hook = """if [ "$1" = "ww.py" ] && [ "$2" = "data" ]; then
+  exec "$REAL_PY" -c '
+import os, types, ww
+os.makedirs(ww.path("data"), exist_ok=True)
+oww_d = ww.path("fake_oww")
+os.makedirs(oww_d, exist_ok=True)
+oww_m = types.ModuleType("openwakeword")
+oww_m.__file__ = os.path.join(oww_d, "__init__.py")
+import sys; sys.modules["openwakeword"] = oww_m
+ww.fetch = lambda *a, **k: None
+ww._marked = lambda src: src != "cv"
+ww._show = lambda src: None
+ww._libri_files = lambda: ["a.flac"]
+ww.ensure_mls_transcripts = lambda *a, **k: None
+ww.download_cv = lambda *a, **k: (_ for _ in ()).throw(OSError("falha simulada cv"))
+ww.download_sources(False)
+'
+fi
+"""
+
+    def aplicar_hook(base):
+        orig = open(os.path.join(base, "bin", "python"), encoding="utf-8").read()
+        escrever(os.path.join(base, "bin", "python"), orig.replace(
+            'printf \'%s\\n\' "$*" >> "$STUB_RECORD"\n',
+            'printf \'%s\\n\' "$*" >> "$STUB_RECORD"\n' + cv_py_hook,
+        ))
+        # Confirma que WW_CV_FAILED=1 chega ao gen e ao eval, e ww.extra_streams devolve {}
+        escrever(os.path.join(base, "bin", "depois_gen"),
+                 '#!/usr/bin/env bash\n'
+                 'test "${WW_CV_FAILED:-}" = "1" || { echo "sem WW_CV_FAILED no gen" >&2; exit 3; }\n')
+        escrever(os.path.join(base, "bin", "depois_eval"),
+                 '#!/usr/bin/env bash\n'
+                 'test "${WW_CV_FAILED:-}" = "1" || { echo "sem WW_CV_FAILED no eval" >&2; exit 3; }\n'
+                 '"$REAL_PY" -c "import ww; assert ww.extra_streams(False, (\'val\',)) == {}" || exit 4\n')
+
+    # Caso 1: sem WW_HEAD -> falha no `data`
+    base_fail = str(tmp_path / "sem_head")
+    montar(base_fail)
+    aplicar_hook(base_fail)
+    r1 = rodar(base_fail, dev_only=True, cv=True, clone=True)
+    assert r1.returncode != 0 and any("FAILED" in l for l in stages(base_fail))
+    assert "gen" not in etapas(base_fail) and "eval" not in etapas(base_fail)
+
+    # Caso 2: com WW_HEAD -> segue até ALLDONE, registra cv_download: failed, não pontua extra
+    base_ok = str(tmp_path / "com_head")
+    montar(base_ok)
+    aplicar_hook(base_ok)
+    r2 = rodar(base_ok, dev_only=True, cache=r3, head=r3, cv=True, clone=True)
+    assert r2.returncode == 0, r2.stderr
+    assert stages(base_ok)[-1].endswith("ALLDONE")
+    assert "cv_download: failed" in run_info(base_ok).splitlines()
+    assert "gen" in etapas(base_ok) and "eval" in etapas(base_ok) and "train" not in etapas(base_ok)

@@ -28,6 +28,8 @@
 # WW_MUSAN_TRAIN=1 = o feats faz o feat_musan, a fatia de treino do MUSAN, e o train o usa (R1, T25).
 # WW_MINE=1 com WW_MINE_HEAD=<head.pt> = o `mine` roda antes do train e guarda em feat_mined.npy as janelas
 #   negativas de treino que essa cabeça pontua com ≥ 0,5, e o train as usa (R2, T25). Com WW_HEAD, nem um nem outro.
+# WW_CV=1 = baixa o Common Voice pt-BR (usando MDC_API_KEY do ambiente) e gera/pontua os streams suplementares (T26).
+# WW_CLONE=1 = ativa WW_CV=1 + clonagem de voz com Chatterbox Multilingual sobre referências do Common Voice (T26).
 set -e
 cd "$(dirname "$0")/.."
 st() { echo "$(date -u +%H:%M:%S) $*" >> stage.txt; }
@@ -177,6 +179,8 @@ info "WW_SMALL: ${WW_SMALL:-}"
 info "WW_DEV_ONLY: ${WW_DEV_ONLY:-}"
 info "WW_MUSAN_TRAIN: ${WW_MUSAN_TRAIN:-}"
 info "WW_MINE: ${WW_MINE:-}"
+info "WW_CV: ${WW_CV:-}"
+info "WW_CLONE: ${WW_CLONE:-}"
 if gpu_out=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null); then
   gpu=$(printf '%s\n' "$gpu_out" | head -1)
 else
@@ -197,7 +201,7 @@ pyv=$(python -c 'import platform; print(platform.python_version())' 2>/dev/null 
 info "python: ${pyv:-none}"
 python - >> run_info.txt 2>/dev/null <<'PY' || true
 from importlib import metadata
-for dist in ("torch", "onnxruntime", "openwakeword", "kokoro", "piper-tts"):
+for dist in ("torch", "onnxruntime", "openwakeword", "kokoro", "piper-tts", "chatterbox-tts"):
     try:
         print(f"{dist}: {metadata.version(dist)}")
     except Exception:
@@ -233,7 +237,12 @@ if [ -n "${WW_TEST_CACHE:-}" ]; then
 fi
 if [ "$cache_sha" = none ]; then info "cache: none"; else info "cache: restored $cache_sha"; fi
 if [ "$test_cache_sha" = none ]; then info "test_cache: none"; else info "test_cache: restored $test_cache_sha"; fi
+rm -f work/.cv_failed
 st data; pub+=(data.log); python ww.py data "${ARGS[@]}" > data.log 2>&1
+if [ -f work/.cv_failed ]; then
+  info "cv_download: failed"
+  export WW_CV_FAILED=1
+fi
 # O data regrava o split e a lista de leitores: só agora dá para ver o que o cache não serve a este run.
 if [ -n "${WW_CACHE:-}" ]; then
   st drop; pub+=(drop.log); python ww.py drop "${ARGS[@]}" > drop.log 2>&1

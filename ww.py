@@ -15,6 +15,7 @@ que o treino nunca ouviu. A nota final é por streaming, como no celular: blocos
 import argparse
 import bisect
 import collections
+import csv
 import errno
 import glob
 import hashlib
@@ -29,6 +30,7 @@ import sys
 import tarfile
 import time
 import unicodedata
+import urllib.error
 import urllib.request
 import uuid
 import zlib
@@ -92,6 +94,7 @@ URLS = {
     "musan": ["https://openslr.org/resources/17/musan.tar.gz", "https://openslr.elda.org/resources/17/musan.tar.gz", "https://openslr.trmal.net/resources/17/musan.tar.gz"],
     "libri": ["https://openslr.elda.org/resources/12/dev-clean.tar.gz", "https://www.openslr.org/resources/12/dev-clean.tar.gz",
               "https://openslr.trmal.net/resources/12/dev-clean.tar.gz"],
+    "cv": "https://mozilladatacollective.com/api/datasets/cmruxo9ew00d3md07veethj6k/download",
 }
 AUDIO_EXT = (".wav", ".flac", ".mp3", ".ogg", ".opus")
 # Pisos dos negativos base, em horas, depois de todos os filtros e sem TTS (protocolo v2).
@@ -102,6 +105,34 @@ SMALL_PART_H = 0.1  # cada parte do small é limitada a 0,1 h
 SMALL_SHARD_H = 0.1
 SHARD_H = 8.5
 MUSAN_SLICE_H = 2.0
+
+# Common Voice pt-BR + clonagem (T26)
+CV_SHA256 = "4665cae7b4b48349b39d2ee4b403ad774022e2437ca27f492833fade994495cd"
+CHATTERBOX_REPO = "ResembleAI/chatterbox"
+CHATTERBOX_REV = "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18"
+CLONE_SEED = 1203
+CLONE_SPEAKERS = {"train": 50, "val": 5, "test": 10}
+SMALL_CLONE_SPEAKERS = {"train": 5, "val": 1, "test": 0}
+CLONE_CLIPS = {"train": (80, 80), "val": (120, 0), "test": (120, 0)}
+SMALL_CLONE_CLIPS = {"train": (8, 8), "val": (12, 0), "test": (0, 0)}
+EXTRA_MAX_H = 28.0  # teto do stream suplementar (F-b)
+EXTRA_CLONE_BG_H = 2.0
+EXTRA_CLONE_SEEDS = {"val": 111, "test": 113, "fixture": 117}
+EXTRA_CV_SEEDS = {"val": 211, "test": 213, "fixture": 217}
+CV_FAILED_FILE = ".cv_failed"
+_UNSET = object()
+
+
+def clone_enabled():
+    return os.environ.get("WW_CLONE") == "1"
+
+
+def cv_enabled():
+    return os.environ.get("WW_CV") == "1" or clone_enabled()
+
+
+def cv_failed():
+    return os.environ.get("WW_CV_FAILED") == "1" or os.path.exists(path("work", CV_FAILED_FILE))
 
 
 def p(*a):
@@ -117,6 +148,8 @@ def to_int16(x):
 
 
 def trim(x, thr=0.01, pad=int(0.05 * SR)):
+    if len(x) == 0:
+        return x
     idx = np.where(np.abs(x) > thr * max(np.abs(x).max(), 1e-6))[0]
     if len(idx) == 0:
         return x
@@ -521,8 +554,8 @@ def _libri_files():
 def source_of_path(fn):
     """A fonte de um arquivo de fala real (o placar por fonte e o log do `feats` usam isto)."""
     pth = os.path.normpath(fn).replace("\\", "/").lower()
-    for name in ("fleurs", "mls", "musan", "libri"):
-        if f"/{name}/" in pth:
+    for key, name in (("fleurs", "fleurs"), ("mls", "mls"), ("musan", "musan"), ("libri", "libri"), ("cv", "common_voice")):
+        if f"/{key}/" in pth:
             return name
     return "real"
 
@@ -886,6 +919,15 @@ def build_split(small):
             },
         },
     }
+    if cv_enabled() and _marked("cv") and not cv_failed():
+        cv_by = _cv_entries()
+        if cv_by:
+            cv_draw = draw_cv_speakers(cv_by, small=small)
+            out["cv"] = {
+                "total_speakers": len(cv_by),
+                "clone_speakers": {k: len(v) for k, v in cv_draw["clone"].items()},
+                "fa_speakers": {k: len(v) for k, v in cv_draw["fa"].items()},
+            }
     os.makedirs(path("work"), exist_ok=True)
     with open(path("work", "split.json"), "w", encoding="utf-8") as f:
         json.dump(out, f, indent=1, ensure_ascii=False)
@@ -938,12 +980,197 @@ def _show(src):
             p("complete", src, l)
 
 
+def _safe_err(err, secrets=()):
+    """Formata erro de rede/JSON sem vazar segredos nem query strings de URLs pré-assinadas."""
+    if isinstance(err, urllib.error.HTTPError):
+        msg = f"HTTP {err.code}"
+    else:
+        msg = f"{type(err).__name__}: {err}"
+    msg = re.sub(r"https?://\S+", lambda m: m.group(0).split("?", 1)[0], msg)
+    for s in secrets:
+        if s:
+            msg = msg.replace(s, "***")
+    return msg
+
+
+def _cv_urlopen_with_ua(urlopen):
+    base = urlopen or urllib.request.urlopen
+
+    def wrapped(req, *a, **kw):
+        if isinstance(req, urllib.request.Request):
+            if not req.has_header("User-agent"):
+                req.add_header("User-Agent", "Mozilla/5.0")
+        elif isinstance(req, str):
+            req = urllib.request.Request(req, headers={"User-Agent": "Mozilla/5.0"})
+        return base(req, *a, **kw)
+
+    return wrapped
+
+
+def _cv_member(name):
+    parts = [q for q in name.replace("\\", "/").split("/") if q]
+    if not parts or any(q in (".", "..") for q in parts) or os.path.isabs(name):
+        return False
+    low = parts[-1].lower()
+    return low.endswith(AUDIO_EXT) or low.endswith(".tsv")
+
+
+def download_cv(urlopen=None, expected_sha256=_UNSET):
+    """Baixa e extrai o Common Voice pt-BR via API; a chave vem só do ambiente e nunca é impressa."""
+    key = os.environ.get("MDC_API_KEY", "").strip()
+    if not key:
+        raise OSError("falta MDC_API_KEY no ambiente")
+    want_sha = CV_SHA256 if expected_sha256 is _UNSET else expected_sha256
+    open_fn = _cv_urlopen_with_ua(urlopen)
+    req = urllib.request.Request(
+        URLS["cv"],
+        data=b"{}",
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "User-Agent": "Mozilla/5.0",
+        },
+    )
+    try:
+        with open_fn(req, timeout=60) as resp:
+            raw = resp.read(1 << 20)
+        payload = json.loads(raw.decode("utf-8"))
+    except (OSError, http.client.HTTPException, UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise OSError(_safe_err(e, (key,))) from None
+    if not isinstance(payload, dict):
+        raise OSError("resposta do Common Voice não é objeto JSON")
+    dl_url = payload.get("downloadUrl")
+    if not isinstance(dl_url, str) or not dl_url.startswith(("http://", "https://")):
+        raise OSError("resposta do Common Voice sem downloadUrl válido")
+    arc = path("data", "_dl", "cv.tar.gz")
+    dest = path("data", "cv")
+    os.makedirs(os.path.dirname(arc), exist_ok=True)
+    try:
+        size, sha = download(dl_url, arc, urlopen=open_fn)
+    except _NET as e:
+        _disco_cheio(e, arc)
+        raise OSError(_safe_err(e, (key, dl_url))) from None
+    if want_sha and sha != want_sha:
+        if os.path.exists(arc):
+            os.remove(arc)
+        raise OSError(f"sha256 do Common Voice difere do esperado: {sha}")
+    try:
+        _extract(arc, dest, _cv_member)
+    except _NET as e:
+        _disco_cheio(e, arc)
+        if os.path.exists(arc):
+            os.remove(arc)
+        raise OSError(_safe_err(e, (key, dl_url))) from None
+    if os.path.exists(arc):
+        os.remove(arc)
+    line = f"{URLS['cv']} {size} {sha}"
+    _mark("cv", [line])
+    return line
+
+
+def _cv_tsvs():
+    tsvs = sorted(glob.glob(path("data", "cv", "**", "*.tsv"), recursive=True))
+    pref = [f for f in tsvs if os.path.basename(f).lower() in ("train.tsv", "dev.tsv", "test.tsv", "validated.tsv")]
+    return pref or tsvs
+
+
+def _cv_entries():
+    """{client_id: [arquivos ordenados]} do Common Voice em data/cv, sem a palavra e sem caminhos inválidos."""
+    try:
+        csv.field_size_limit(min(sys.maxsize, 10 ** 7))
+    except (OverflowError, ValueError):
+        pass
+    by_spk = {}
+    seen_paths = set()
+    cv_root = os.path.normpath(path("data", "cv"))
+    for tsv in _cv_tsvs():
+        tsv_dir = os.path.dirname(tsv)
+        with open(tsv, encoding="utf-8", errors="replace", newline="") as f:
+            reader = csv.DictReader(f, delimiter="\t")
+            if not reader.fieldnames:
+                continue
+            for row in reader:
+                cid = (row.get("client_id") or "").strip()
+                rel = (row.get("path") or "").strip().replace("\\", "/")
+                if not cid or not rel or os.path.isabs(rel):
+                    continue
+                parts = [q for q in rel.split("/") if q]
+                if not parts or any(q in (".", "..") for q in parts):
+                    continue
+                if _has_word(row.get("sentence") or ""):
+                    continue
+                cands = [os.path.join(tsv_dir, "clips", *parts), os.path.join(tsv_dir, *parts)]
+                found = next((os.path.normpath(c) for c in cands if _audio_ext(c) and os.path.isfile(c)), None)
+                if found is None:
+                    continue
+                if os.path.commonpath([cv_root, found]) != cv_root or found in seen_paths:
+                    continue
+                seen_paths.add(found)
+                by_spk.setdefault(cid, []).append(found)
+    return {cid: sorted(fs) for cid, fs in by_spk.items() if fs}
+
+
+def _pick_cv_ref(files):
+    """Escolhe 1 clipe de referência determinístico para clonagem (prefere 3-10 s perto de 6 s)."""
+    cands = []
+    for fn in sorted(files):
+        try:
+            sec = file_seconds(fn)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if sec > 0:
+            cands.append(((not (3.0 <= sec <= 10.0), sec < 1.0, abs(sec - 6.0), fn), fn))
+    return min(cands, key=lambda x: x[0])[1] if cands else None
+
+
+def draw_cv_speakers(by_speaker, small=False):
+    """Sorteio determinístico (seed 1203) e disjunto de falantes do Common Voice."""
+    ids = sorted(cid for cid, fs in by_speaker.items() if fs)
+    spks = SMALL_CLONE_SPEAKERS if small else CLONE_SPEAKERS
+    need = spks["train"] + spks["val"] + spks["test"]
+    if len(ids) < need:
+        raise SystemExit(f"BLOQUEIO: Common Voice tem {len(ids)} falantes e precisa de pelo menos {need}")
+    order = [ids[i] for i in np.random.default_rng(CLONE_SEED).permutation(len(ids))]
+    n_tr, n_va, n_te = spks["train"], spks["val"], spks["test"]
+    c_tr = order[:n_tr]
+    c_va = order[n_tr: n_tr + n_va]
+    c_te = order[n_tr + n_va: need]
+    rest = order[need:]
+    return {
+        "clone": {"train": c_tr, "val": c_va, "test": c_te},
+        "fa": {"val": c_va + rest[0::2], "test": c_te + rest[1::2]},
+    }
+
+
+def cv_fa_files(role, small):
+    """(arquivos, falantes distintos) para o stream suplementar de alarme falso do Common Voice."""
+    if role not in ("val", "test"):
+        raise ValueError(f"cv_fa_files espera val ou test, recebeu {role}")
+    by_spk = _cv_entries()
+    draw = draw_cv_speakers(by_spk, small=small)
+    spk_of = {}
+    files = []
+    for cid in draw["fa"][role]:
+        for fn in by_spk.get(cid, ()):
+            spk_of[fn] = cid
+            files.append(fn)
+    files.sort()
+    rng = np.random.default_rng(CLONE_SEED + {"val": 1, "test": 2}[role])
+    shuffled = [files[i] for i in rng.permutation(len(files))]
+    chosen, _ = take_whole(shuffled, SMALL_PART_H if small else EXTRA_MAX_H)
+    return chosen, len({spk_of[fn] for fn in chosen})
+
+
 def download_sources(small):
     """Baixa as fontes de dados. A fonte conta como presente só com o marcador `.complete`.
 
     O marcador só sai quando a extração termina; a árvore de um run morto no meio não o tem, e a
     fonte é baixada de novo.
     """
+    cv_flag = path("work", CV_FAILED_FILE)
+    if os.path.exists(cv_flag):
+        os.remove(cv_flag)
     for s in ("dev", "test", "train"):
         fetch(URLS["fleurs"].format(f=f"{s}.tsv"), path("data", "fleurs", f"{s}.tsv"))
     if _marked("fleurs"):
@@ -975,6 +1202,23 @@ def download_sources(small):
                             name="libri.tar.gz", required=False)
         if line:
             _mark("libri", [line])
+    if cv_enabled():
+        if _marked("cv"):
+            _show("cv")
+        else:
+            try:
+                download_cv()
+            except (OSError, http.client.HTTPException, EOFError, zlib.error, tarfile.TarError, ValueError) as e:
+                reason = _safe_err(e, (os.environ.get("MDC_API_KEY", ""),))
+                if os.environ.get("WW_HEAD"):
+                    p(f"cv_download_failed: {reason}")
+                    os.makedirs(path("work"), exist_ok=True)
+                    tmp = cv_flag + f".tmp{os.getpid()}"
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        json.dump({"reason": reason}, f)
+                    os.replace(tmp, cv_flag)
+                else:
+                    raise SystemExit(f"BLOQUEIO: download do Common Voice falhou: {reason}") from None
 
 
 def cmd_data(small):
@@ -1111,7 +1355,13 @@ def synth_all(split, texts, n, rng, engines):
 
 def save_clips(fn, clips, who, said):
     offs = np.cumsum([0] + [len(c) for c in clips])
-    np.savez(fn, audio=to_int16(np.concatenate(clips)), offs=offs, who=np.array(who), text=np.array(said))
+    tmp = fn[:-4] + ".tmp.npz" if fn.endswith(".npz") else fn + ".tmp.npz"
+    try:
+        np.savez(tmp, audio=to_int16(np.concatenate(clips)), offs=offs, who=np.array(who), text=np.array(said))
+        os.replace(tmp, fn)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 def clip_files(fn):
@@ -1133,6 +1383,69 @@ def load_clips(fn):
     if not clips:
         raise FileNotFoundError(fn)
     return clips, who
+
+
+def load_train_clips(kind):
+    """Clipes de treino (TTS + clones quando `WW_CLONE=1` e o arquivo de clone existe)."""
+    clips, who = load_clips(path("work", f"clips_{kind}_train.npz"))
+    clone_fn = path("work", f"clips_{kind}_train_clone.npz")
+    if clone_enabled() and clip_files(clone_fn):
+        c2, w2 = load_clips(clone_fn)
+        clips += c2
+        who += w2
+    return clips, who
+
+
+def clone_clip_counts(split, small):
+    return (SMALL_CLONE_CLIPS if small else CLONE_CLIPS)[split]
+
+
+def load_clone_engine(dev=None):
+    from chatterbox.mtl_tts import ChatterboxMultilingualTTS
+    from huggingface_hub import snapshot_download
+    ckpt_dir = snapshot_download(
+        repo_id=CHATTERBOX_REPO,
+        repo_type="model",
+        revision=CHATTERBOX_REV,
+        allow_patterns=["ve.pt", "t3_mtl23ls_v2.safetensors", "s3gen.pt",
+                        "grapheme_mtl_merged_expanded_v1.json", "conds.pt", "Cangjie5_TC.json"],
+    )
+    return ChatterboxMultilingualTTS.from_local(ckpt_dir, dev or device())
+
+
+def synth_clones(split, kind, speakers_refs, texts, per_speaker, rng, engine):
+    """Gera `per_speaker` falas clonadas para cada referência, rotuladas `clone_<split>_<i>`."""
+    clips, who, said = [], [], []
+    sr_out = getattr(engine, "sr", 24000)
+    t0 = time.monotonic()
+    min_n, max_n = int(0.1 * SR), int(7.5 * SR)
+    has_prep = hasattr(engine, "prepare_conditionals")
+    for idx, ref in enumerate(speakers_refs):
+        if has_prep:
+            engine.prepare_conditionals(ref)
+        label = f"clone_{split}_{idx}"
+        off = idx * per_speaker
+        for i in range(per_speaker):
+            t = texts[(i + off) % len(texts)] if i < len(texts) else texts[int(rng.integers(len(texts)))]
+            wav = np.zeros(0, np.float32)
+            for _ in range(3):
+                out = engine.generate(t, language_id="pt") if has_prep else engine.generate(t, language_id="pt", audio_prompt_path=ref)
+                if hasattr(out, "detach"):
+                    out = out.detach().cpu().numpy()
+                a = resample(np.asarray(out, np.float32).reshape(-1), sr_out)
+                wav = trim(a.astype(np.float32))
+                if min_n <= len(wav) < max_n:
+                    break
+            if len(wav) == 0:
+                wav = np.zeros(int(0.5 * SR), np.float32)
+            elif len(wav) >= max_n:
+                wav = wav[:int(7.0 * SR)]
+            clips.append(wav.astype(np.float32))
+            who.append(label)
+            said.append(t)
+            if len(clips) % 100 == 0:
+                p(f"  clone {split} {kind}: {len(clips)} falas…")
+    return clips, who, said, time.monotonic() - t0
 
 
 def normalize_events(events):
@@ -1159,18 +1472,11 @@ def cmd_gen(small):
         # Colab; o português usa só o espeak, então um módulo vazio basta.
         import types
         sys.modules["spacy"] = types.ModuleType("spacy")
-    from kokoro import KPipeline
-    from piper import PiperVoice
     torch.set_num_threads(max(1, min(8, os.cpu_count() // (PART[1] if PART else 1))))
-    engines = {
-        "piper": {v: PiperVoice.load(path("voices", f"pt_BR-{v}-medium.onnx")) for v in PIPER},
-        "kokoro": KPipeline(lang_code="p", repo_id="hexgrad/Kokoro-82M", device=device()),
-    }
     os.makedirs(path("work"), exist_ok=True)
     kinds = ("pos", "neg", "sent")
-    for split, (npos, nneg, nsent) in COUNTS.items():
-        if split not in splits_for("gen", small, DEV_ONLY):
-            continue
+    engines = None
+    for split in splits_for("gen", small, DEV_ONLY):
         npos, nneg, nsent = clip_counts(split, small)
         for kind, texts, n in zip(kinds, (POS_TEXTS, HARD_NEG_TEXTS, sentences(split)), (npos, nneg, nsent)):
             fn = path("work", f"clips_{kind}_{split}.npz")
@@ -1181,12 +1487,56 @@ def cmd_gen(small):
             if os.path.exists(fn):
                 p("já existe", fn)
                 continue
+            if engines is None:
+                from kokoro import KPipeline
+                from piper import PiperVoice
+                engines = {
+                    "piper": {v: PiperVoice.load(path("voices", f"pt_BR-{v}-medium.onnx")) for v in PIPER},
+                    "kokoro": KPipeline(lang_code="p", repo_id="hexgrad/Kokoro-82M", device=device()),
+                }
             rng = np.random.default_rng([{"train": 1, "val": 2, "test": 3}[split], kinds.index(kind)] + ([PART[0]] if PART else []))
             t0 = time.time()
             clips, who, said = synth_all(split, texts, n, rng, engines)
             save_clips(fn, clips, who, said)
             record_files([os.path.basename(fn)], small)
             p(f"{split} {kind}: {len(clips)} falas, {len(set(who))} falantes, {time.time() - t0:.0f}s")
+    if engines is not None:
+        del engines
+        cuda = getattr(torch, "cuda", None)
+        if cuda is not None and cuda.is_available() and hasattr(cuda, "empty_cache"):
+            cuda.empty_cache()
+
+    if clone_enabled() and not cv_failed() and (PART is None or PART[0] == 0):
+        by_spk = _cv_entries()
+        draw = draw_cv_speakers(by_spk, small=small)
+        clone_engine = None
+        total_clips, total_s = 0, 0.0
+        for split in splits_for("gen", small, DEV_ONLY):
+            cids = draw["clone"][split]
+            if not cids:
+                continue
+            refs = [_pick_cv_ref(by_spk[cid]) for cid in cids]
+            if any(r is None for r in refs):
+                raise SystemExit("BLOQUEIO: falante do Common Voice sem áudio legível")
+            npos, nneg = clone_clip_counts(split, small)
+            for kind, texts, per_spk in (("pos", POS_TEXTS, npos), ("neg", HARD_NEG_TEXTS, nneg)):
+                if per_spk <= 0:
+                    continue
+                fn = path("work", f"clips_{kind}_{split}_clone.npz")
+                if os.path.exists(fn):
+                    p("já existe", fn)
+                    continue
+                if clone_engine is None:
+                    clone_engine = load_clone_engine()
+                rng = np.random.default_rng([CLONE_SEED, {"train": 1, "val": 2, "test": 3}[split], ("pos", "neg").index(kind)])
+                clips, who, said, dt = synth_clones(split, kind, refs, texts, per_spk, rng, clone_engine)
+                save_clips(fn, clips, who, said)
+                record_files([os.path.basename(fn)], small)
+                total_clips += len(clips)
+                total_s += dt
+                p(f"{split} {kind} clone: {len(clips)} falas, {len(set(who))} falantes, {dt:.1f}s")
+        if total_clips > 0:
+            p(f"clone_s_per_clip: {total_s / total_clips:.3f}")
 
 
 # ---------------------------------------------------------------- augmentation
@@ -1383,7 +1733,7 @@ def cmd_feats(small, only=None):
         def go():
             rng = np.random.default_rng(seed)
             bg = Backgrounds(train_speech, rng)
-            clips, _ = load_clips(path("work", f"clips_{kind}_train.npz"))
+            clips, _ = load_train_clips(kind)
             xs = np.stack([to_int16(place(c, bg, rng, end_jitter=end_jitter)) for c in clips for _ in range(reps)])
             return features().embed_clips(xs, batch_size=512, ncpu=os.cpu_count())
         return go
@@ -1457,6 +1807,136 @@ def build_stream_ex(split, small, rng):
 def build_stream(split, small, rng):
     x, events, texts, _ = build_stream_ex(split, small, rng)
     return x, events, texts
+
+
+def _add_stream_seg(parts, sources, t, seg, src, rng):
+    parts.append(to_int16(seg + colored_noise(len(seg), rng, 1.0) * 10 ** (-55 / 20)))
+    sources.append((t / SR, (t + len(seg)) / SR, src))
+    return t + len(seg)
+
+
+def build_extra_clone_stream(split, small, rng):
+    """Stream suplementar para vozes clonadas do split (no máximo 28 h)."""
+    base = "val" if split == "fixture" else split
+    fn = path("work", f"clips_pos_{base}_clone.npz")
+    clips, who = load_clips(fn)
+    said = load_texts(fn)
+    for c, name in zip(clips, said):
+        if len(c) >= 8 * SR:
+            raise SystemExit(f"clipe pos clone de {len(c) / SR:.2f} s (>= 8 s): {name}")
+    items = [("pos", c, w, t) for c, w, t in zip(clips, who, said)]
+    items = [items[i] for i in rng.permutation(len(items))]
+    pool = list(rng.permutation(speech_files(base, small)))
+    bg_files, _ = take_whole(pool, SMALL_PART_H if small else EXTRA_CLONE_BG_H)
+    if not bg_files and pool and file_seconds(pool[0]) / 3600 <= EXTRA_MAX_H:
+        bg_files = [pool[0]]
+    if not bg_files:
+        raise SystemExit(f"BLOQUEIO: sem áudio de fundo para stream de clones de {split}")
+    bg = Backgrounds(bg_files, rng, max_files=100)
+    parts, events, texts, sources, t, k = [], [], [], [], 0, 0
+    tail = np.zeros(int(1.2 * SR), np.float32)
+    for i, f in enumerate(bg_files):
+        x = read(f)
+        t = _add_stream_seg(parts, sources, t, x / (np.abs(x).max() + 1e-9) * rng.uniform(0.1, 0.8), source_of_path(f), rng)
+        while k < min((i + 1) * len(items) // len(bg_files), len(items)):
+            kind, w, voice, tx = items[k]
+            seg = place(w, bg, rng, n=len(w) + int(0.6 * SR), end_jitter=0)
+            events.append((kind, (t + len(seg) - 1.1 * len(w)) / SR, (t + len(seg)) / SR, voice))
+            texts.append(tx)
+            t = _add_stream_seg(parts, sources, t, seg, "clone", rng)
+            t = _add_stream_seg(parts, sources, t, tail, "clone", rng)
+            k += 1
+    out = np.concatenate(parts)
+    if len(out) / SR / 3600 > EXTRA_MAX_H + 1e-6:
+        raise SystemExit(f"BLOQUEIO: stream suplementar clone ({split}) passou de {EXTRA_MAX_H} h")
+    return out, events, texts, sources, len(set(who))
+
+
+def build_extra_cv_stream(split, small, rng):
+    """Stream suplementar de alarme falso do Common Voice (no máximo 28 h)."""
+    base = "val" if split == "fixture" else split
+    files, n_spk = cv_fa_files(base, small)
+    if not files:
+        raise SystemExit(f"BLOQUEIO: sem arquivos do Common Voice para stream suplementar de {split}")
+    order = [files[i] for i in rng.permutation(len(files))]
+    parts, sources, t = [], [], 0
+    for f in order:
+        x = read(f)
+        t = _add_stream_seg(parts, sources, t, x / (np.abs(x).max() + 1e-9) * rng.uniform(0.1, 0.8), "common_voice", rng)
+    out = np.concatenate(parts)
+    if len(out) / SR / 3600 > EXTRA_MAX_H + 1e-6:
+        raise SystemExit(f"BLOQUEIO: stream suplementar common_voice ({split}) passou de {EXTRA_MAX_H} h")
+    return out, [], [], sources, n_spk
+
+
+def write_extra_stream(split, idx, kind, x, events, texts, sources, speakers, small):
+    if len(x) / SR / 3600 > EXTRA_MAX_H + 1e-6:
+        raise SystemExit(f"BLOQUEIO: stream suplementar {kind} ({split}) passou de {EXTRA_MAX_H} h")
+    os.makedirs(path("work"), exist_ok=True)
+    fn = path("work", f"stream_{split}_extra_{idx}.npz")
+    tmp_a, tmp_e = f"{fn}.tmp.npz", f"{fn}.emb.tmp.npz"
+    hours = len(x) / SR / 3600
+    try:
+        np.savez(tmp_a, x=x, offset=0, events=json.dumps(events), texts=json.dumps(texts),
+                 sources=json.dumps(sources), hours=hours, kind=kind, speakers=int(speakers))
+        emb, times = stream_embeddings_shards(load_audio_shards([tmp_a]))
+        np.savez(tmp_e, x=x, offset=0, events=json.dumps(events), texts=json.dumps(texts),
+                 sources=json.dumps(sources), hours=hours, emb=emb.astype(np.float16),
+                 times=times, kind=kind, speakers=int(speakers))
+        os.remove(tmp_a)
+        os.replace(tmp_e, fn)
+    finally:
+        for tmp in (tmp_a, tmp_e):
+            if os.path.exists(tmp):
+                os.remove(tmp)
+    record_files([os.path.basename(fn)], small)
+    return fn
+
+
+def load_extra_stream(fn, with_x=False):
+    with np.load(fn) as d:
+        return {
+            "fn": fn,
+            "shards": load_audio_shards([fn]),
+            "x": d["x"] if with_x else None,
+            "emb": d["emb"].astype(np.float32),
+            "times": d["times"],
+            "events": normalize_events(json.loads(str(d["events"]))),
+            "texts": json.loads(str(d["texts"])),
+            "sources": [(a, b, n) for a, b, n in json.loads(str(d["sources"]))],
+            "hours": float(d["hours"]),
+            "kind": str(d["kind"]),
+            "speakers": int(d["speakers"]),
+        }
+
+
+def extra_streams(small, splits=("val", "test"), with_x=False):
+    """Streams suplementares (clones em `_extra_0.npz`, Common Voice FA em `_extra_1.npz`), nunca sem Common Voice válido."""
+    if not cv_enabled() or cv_failed():
+        return {}
+    out = {}
+    for split in splits:
+        base = "val" if split == "fixture" else split
+        by_kind = {}
+        if clone_enabled() and clip_files(path("work", f"clips_pos_{base}_clone.npz")):
+            fn0 = path("work", f"stream_{split}_extra_0.npz")
+            if not os.path.exists(fn0):
+                x, ev, tx, src, n_spk = build_extra_clone_stream(split, small, np.random.default_rng(EXTRA_CLONE_SEEDS[split]))
+                write_extra_stream(split, 0, "clone", x, ev, tx, src, n_spk, small)
+                p(f"stream_extra {split} clone: {len(x) / SR / 3600:.2f} h, {len(ev)} falas")
+                del x
+            by_kind["clone"] = load_extra_stream(fn0, with_x=with_x)
+        if _marked("cv") and _cv_entries():
+            fn1 = path("work", f"stream_{split}_extra_1.npz")
+            if not os.path.exists(fn1):
+                x, ev, tx, src, n_spk = build_extra_cv_stream(split, small, np.random.default_rng(EXTRA_CV_SEEDS[split]))
+                write_extra_stream(split, 1, "common_voice", x, ev, tx, src, n_spk, small)
+                p(f"stream_extra {split} common_voice: {len(x) / SR / 3600:.2f} h, {n_spk} falantes")
+                del x
+            by_kind["common_voice"] = load_extra_stream(fn1, with_x=with_x)
+        if by_kind:
+            out[split] = by_kind
+    return out
 
 
 def stream_shard_seconds(small):
@@ -2250,12 +2730,35 @@ def cmd_eval(small):
         # o fixture usa as fontes do dev: a contagem de falantes vem do split do dev
         report["splits"][final] = _source_report(official["fa_by_source"], "val" if final == "fixture" else final)
         tabelas.append((f"{final} (lote)", test))
+    if cv_enabled() and not cv_failed():
+        extras = extra_streams(small, tuple(names), with_x=False)
+        if extras:
+            rep_ex = {}
+            for split, by_kind in extras.items():
+                rep_ex[split] = {}
+                for kind, es in by_kind.items():
+                    bsc, btimes = batch_scores(net, es["emb"], es["times"])
+                    sb = score_stream(bsc, btimes, es["events"], es["hours"], thr, patience=pat, sources=es["sources"])
+                    entry = {"speakers": int(es["speakers"]), "batch": sb}
+                    if split == final:
+                        msc, mtimes = model_scores_shards(es["shards"], onnx_fn)
+                        entry["streaming_official"] = score_stream(
+                            msc, mtimes, es["events"], es["hours"], thr, patience=pat, sources=es["sources"]
+                        )
+                    rep_ex[split][kind] = entry
+            report["extra_streams"] = rep_ex
     json.dump(report, open(path("out", "report.json"), "w"), indent=1)
     for name, cv in tabelas:
         print(f"\n{name}: paciência limiar  recall  FA/h  parecidas")
         for r in cv:
             if r["thr"] in (0.5, 0.7, 0.8, 0.9, 0.95, 0.97, 0.99, 0.995):
                 print(f"  {r['patience']}  {r['thr']:.3f}   {r['recall'] * 100:5.1f}%  {r['fa_per_h']:6.2f}  {r['hard_neg_fired'] * 100:5.1f}%")
+    if "extra_streams" in report:
+        for split, by_kind in report["extra_streams"].items():
+            for kind, entry in by_kind.items():
+                r = entry.get("streaming_official", entry["batch"])
+                print(f"extra {split} {kind}: speakers {entry['speakers']}, recall {r['recall'] * 100:.1f}%, "
+                      f"{r['fa_per_h']:.2f} FA/h em {r['hours']:.2f} h")
     if not final:
         return
     o = official
@@ -2383,8 +2886,9 @@ PROV_FILE = "provenance.json"
 # as formas oficiais do teste: o fim do nome vem depois de `.` ou `_`, e `stream_testing.npz` fica de fora
 _TEST_ARTIFACT = re.compile(r"^(clips_[a-z]+_test|stream_test)[._]")
 _CLIPS = re.compile(r"^clips_(pos|neg|sent)_(train|val)(\.p\d+of\d+)?\.npz$")
+_CLONE_CLIPS = re.compile(r"^clips_(pos|neg)_(train|val)_clone(\.p\d+of\d+)?\.npz$")
 _DEV_STREAM = re.compile(r"^stream_(val|fixture)(\.json|_[0-9a-f]+_\d+\.npz)$")
-_DEV_EXTRA = re.compile(r"^stream_(val|fixture)_extra_\d+\.npz$")
+_DEV_EXTRA = re.compile(r"^stream_(val|fixture)_extra_(\d+)\.npz$")
 _ARTIFACT = re.compile(r"^(clips_.+\.npz|feat_.+\.npy|stream_.+)$")
 
 
@@ -2415,11 +2919,24 @@ def provenance_values(name, small):
     if m:
         n = dict(zip(("pos", "neg", "sent"), clip_counts(m.group(2), small)))[m.group(1)]
         return {"voices": [f"{k}:{v}" for k, v in speakers(m.group(2))], "n": n}
+    mc = _CLONE_CLIPS.match(name)
+    if mc:
+        if not clone_enabled():
+            return None
+        ckind, csplit = mc.group(1), mc.group(2)
+        n_spk = (SMALL_CLONE_SPEAKERS if small else CLONE_SPEAKERS)[csplit]
+        per = clone_clip_counts(csplit, small)[0 if ckind == "pos" else 1]
+        if n_spk <= 0 or per <= 0:
+            return None
+        return {"clone": True, "seed": CLONE_SEED, "speakers": n_spk, "per_speaker": per}
     if name == "feat_speech.npy":
         return {"train_readers": readers, "mls_train_files": os.environ.get("WW_MLS_TRAIN_FILES", "")}
     if name in ("feat_pos.npy", "feat_neg.npy"):
-        return {"clips": _files_sha(f"clips_{name[5:8]}_train*.npz"), "train_readers": readers,
-                "end_jitter": os.environ.get("WW_END_JITTER", "")}
+        d = {"clips": _files_sha(f"clips_{name[5:8]}_train*.npz"), "train_readers": readers,
+             "end_jitter": os.environ.get("WW_END_JITTER", "")}
+        if clone_enabled():
+            d["clone"] = 1
+        return d
     if name == "feat_sent.npy":
         return {"clips": _files_sha("clips_sent_train*.npz")}
     if name == "feat_noise.npy":
@@ -2432,8 +2949,15 @@ def provenance_values(name, small):
         return {"mine_head": sha256_file(head) if head and os.path.exists(head) else head}
     if _DEV_STREAM.match(name):
         return {"dev": sp.get("val"), "clips": _dev_clips()}
-    if _DEV_EXTRA.match(name):
-        return {"clones": _files_sha(f"clips_*_{name.split('_')[1]}_clone*.npz")}
+    me = _DEV_EXTRA.match(name)
+    if me:
+        split_e, idx_e = me.group(1), int(me.group(2))
+        base_e = "val" if split_e == "fixture" else split_e
+        if idx_e == 0:
+            return {"kind": "clone", "clones": _files_sha(f"clips_*_{base_e}_clone*.npz")} if clone_enabled() else None
+        if idx_e == 1:
+            return {"kind": "common_voice", "seed": CLONE_SEED, "small": bool(small)} if cv_enabled() else None
+        return None
     return None
 
 
@@ -2447,6 +2971,10 @@ def provenance_from(name):
         return mine_inputs()
     if _DEV_STREAM.match(name):
         return sorted(_dev_clips())
+    me = _DEV_EXTRA.match(name)
+    if me and int(me.group(2)) == 0:
+        base_e = "val" if me.group(1) == "fixture" else me.group(1)
+        return sorted(_files_sha(f"clips_*_{base_e}_clone*.npz"))
     return []
 
 
@@ -2611,7 +3139,7 @@ def cache_members(kind):
     """
     if not os.path.isdir(path("work")):
         return []
-    present = {n for n in os.listdir(path("work")) if os.path.isfile(path("work", n)) and ".tmp" not in n}
+    present = {n for n in os.listdir(path("work")) if os.path.isfile(path("work", n)) and ".tmp" not in n and not n.startswith(".")}
     out, splits = [], set()
     for n in sorted(present):
         m = _STREAM_BASE.match(n)
