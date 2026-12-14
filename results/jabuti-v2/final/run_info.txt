@@ -1,0 +1,31 @@
+date_utc: 2026-12-14T10:26:24Z
+commit: bbaf5831235ac845d320854521fbfee7401d7aa4
+command: bash colab/run_all.sh
+WW_SMALL: 
+WW_DEV_ONLY: 
+WW_MUSAN_TRAIN: 
+WW_MINE: 
+WW_CV: 1
+WW_CLONE: 
+gpu: Tesla T4
+cpu: Intel(R) Xeon(R) CPU @ 2.00GHz
+nproc: 2
+avx: yes
+ram: 12.7 GiB
+python: 3.13.18
+torch: 2.14.1+cu130
+onnxruntime: 1.32.0
+openwakeword: 0.6.0
+kokoro: 0.9.4
+piper-tts: 1.8.0
+chatterbox-tts: 0.1.7
+cache: restored 15de2adf16982f07961e522007732b7d7a1d2da141d7f551fe6114d6f30a282d
+test_cache: restored a9a8030467d110aa90a728e59b7d7e8fa47b69c94a5fab88f5ffb00229cf1f3a
+cache_drop: 
+head: 661e14c79bd6c7ec2f52411c8fb34c9c1469e0cfec969383a2d05a51b00db480
+onnx: e8f8617353694b9b00bcf00a04b4d44ba53c45e7d0e3013c033cc4a078e3809d
+12G	data
+181M	voices
+2.4M	models
+7.4G	work
+4.1M	out

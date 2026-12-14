@@ -1,0 +1,11 @@
+22:50:23 setup
+22:50:38 data
+22:50:54 gen
+23:18:57 feats
+00:18:06 pack
+00:18:31 train
+01:09:31 eval
+04:02:22 pack
+04:04:15 bench
+04:04:54 sample
+04:04:59 ALLDONE

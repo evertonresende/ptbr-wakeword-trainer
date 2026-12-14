@@ -1,0 +1,14 @@
+{
+ "blocks": 7474,
+ "p50_ms": 3.7363344999903347,
+ "p95_ms": 5.702505902627307,
+ "mean_ms": 4.1688629963995245,
+ "rtf": 0.052110787454994055,
+ "threads": 1,
+ "head_params": 213889,
+ "bytes": {
+  "jabuti.onnx": 856923,
+  "melspectrogram.onnx": 1087958,
+  "embedding_model.onnx": 1326578
+ }
+}

@@ -1,0 +1,17 @@
+{
+ "format": "openwakeword-onnx/1",
+ "sample_rate": 16000,
+ "block_samples": 1280,
+ "head": "jabuti.onnx",
+ "melspec": "melspectrogram.onnx",
+ "embedding": "embedding_model.onnx",
+ "threshold": 0.99,
+ "patience": 3,
+ "warmup_blocks": 26,
+ "phrase": "Jabuti",
+ "sha256": {
+  "jabuti.onnx": "e8f8617353694b9b00bcf00a04b4d44ba53c45e7d0e3013c033cc4a078e3809d",
+  "melspectrogram.onnx": "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f",
+  "embedding_model.onnx": "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f"
+ }
+}
